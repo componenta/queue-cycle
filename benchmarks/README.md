@@ -69,3 +69,11 @@ Preparation is outside timing. The reported elapsed time includes the bounded
 idle drain, so successful-operation percentiles are the primary comparison.
 Do not infer production throughput or exactly-once business effects from this
 controlled workload.
+
+The separate [comparison workflow](../.github/workflows/benchmark-comparison.yml)
+runs the same mixed workload with 1 and 4 consumers and 256-byte and 128 KiB
+payloads, using two alternating repetitions per case. It compares the
+pre-audit adapter to the current revision with an identical core and Composer
+lock. Raw results and revision identities are uploaded as artifacts.
+The printed p50/p95 values are medians of the two per-run percentiles;
+they are not pooled percentiles or a performance acceptance threshold.

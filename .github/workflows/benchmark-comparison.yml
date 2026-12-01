@@ -1,0 +1,114 @@
+name: Mixed claim benchmark comparison
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/benchmark-comparison.yml'
+      - 'benchmarks/MixedClaimWorkload.php'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: queue_bench
+          POSTGRES_PASSWORD: queue_bench
+          POSTGRES_DB: queue_bench
+          POSTGRES_INITDB_ARGS: '--encoding=UTF8 --locale=C'
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U queue_bench -d queue_bench"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      QUEUE_BENCH_DSN: 'pgsql:host=127.0.0.1;port=5432;dbname=queue_bench;connect_timeout=5'
+      QUEUE_BENCH_USER: queue_bench
+      QUEUE_BENCH_PASSWORD: queue_bench
+      COMPOSER: composer.dev.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: current
+      - uses: actions/checkout@v4
+        with:
+          repository: componenta/queue-cycle
+          ref: 03fa7f6c6285145bd2f06ac00043a1e24d147d50
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          repository: componenta/queue
+          ref: e4a63a1a967f62c56b38491e260e391622545356
+          path: componenta-queue
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5.13'
+          extensions: json, mbstring, dom, xml, xmlwriter, pdo_pgsql, pcntl
+          coverage: none
+          tools: composer:v2
+      - name: Install the identical dependency graph for both adapter revisions
+        run: |
+          php current/tools/development.php "$GITHUB_WORKSPACE/componenta-queue"
+          (cd current && composer update --no-interaction --prefer-dist --no-progress)
+          cp current/composer.dev.json current/composer.dev.lock baseline/
+          (cd baseline && composer install --no-interaction --prefer-dist --no-progress)
+          cp current/benchmarks/MixedClaimWorkload.php baseline/benchmarks/
+          cp current/tests/Support/worker.php baseline/tests/Support/
+      - name: Compare mixed workloads on the same runner
+        run: |
+          mkdir -p results
+          git -C baseline rev-parse HEAD > results/baseline-commit.txt
+          git -C current rev-parse HEAD > results/current-commit.txt
+          git -C componenta-queue rev-parse HEAD > results/core-commit.txt
+          cp current/composer.dev.lock results/
+          for payload in 256 131072; do
+            for consumers in 1 4; do
+              for repeat in 1 2; do
+                if [ "$repeat" -eq 1 ]; then
+                  variants="baseline current"
+                else
+                  variants="current baseline"
+                fi
+                for variant in $variants; do
+                  php -d opcache.enable_cli=0 "$variant/benchmarks/MixedClaimWorkload.php" \
+                    --messages=128 --consumers="$consumers" --payload-bytes="$payload" \
+                    > "results/$variant-$payload-$consumers-$repeat.json"
+                done
+              done
+            done
+          done
+          python3 - <<'PY'
+          import json, pathlib, statistics
+          root = pathlib.Path("results")
+          for payload in (256, 131072):
+              for consumers in (1, 4):
+                  for variant in ("baseline", "current"):
+                      samples = [json.loads((root / f"{variant}-{payload}-{consumers}-{repeat}.json").read_text()) for repeat in (1, 2)]
+                      assert all(s["generationInvariantVerified"] for s in samples)
+                      summary = {
+                          "variant": variant,
+                          "payloadBytes": payload,
+                          "consumers": consumers,
+                          "claimP50Ms": statistics.median(s["claimMs"]["p50"] for s in samples),
+                          "claimP95Ms": statistics.median(s["claimMs"]["p95"] for s in samples),
+                          "ackP50Ms": statistics.median(s["ackMs"]["p50"] for s in samples),
+                          "ackP95Ms": statistics.median(s["ackMs"]["p95"] for s in samples),
+                          "emptyPolls": [s["emptyPolls"] for s in samples],
+                          "elapsedMsIncludingIdleDrain": [s["elapsedMsIncludingIdleDrain"] for s in samples],
+                      }
+                      print("MIXED_RESULT " + json.dumps(summary))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mixed-claim-comparison
+          path: results/
+          if-no-files-found: warn
