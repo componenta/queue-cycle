@@ -59,6 +59,34 @@ while (($line = fgets(STDIN)) !== false) {
                 $delivery = $receiver->receive($command['wait'] ?? 0);
                 $write(['id' => $delivery === null ? null : $codec->decode($delivery->raw())->id, 'count' => $delivery?->metadata()->deliveryCount]);
                 break;
+            case 'drain':
+                $limit = $command['limit'] ?? 0;
+                if (!is_int($limit) || $limit < 1 || $limit > 10_000) {
+                    throw new InvalidArgumentException('Invalid bounded drain limit.');
+                }
+                $completed = [];
+                $empty = $idle = 0;
+                $start = hrtime(true);
+                while (count($completed) < $limit && $idle < 30) {
+                    $claimStart = hrtime(true);
+                    $delivery = $receiver->receive();
+                    $claimMs = (hrtime(true) - $claimStart) / 1_000_000;
+                    if ($delivery === null) {
+                        ++$idle;
+                        ++$empty;
+                        usleep(2_000);
+                        continue;
+                    }
+                    $idle = 0;
+                    $id = $codec->decode($delivery->raw())->id;
+                    $count = $delivery->metadata()->deliveryCount;
+                    $ackStart = hrtime(true);
+                    $delivery->acknowledge();
+                    $completed[] = ['id' => $id, 'deliveryCount' => $count, 'claimMs' => $claimMs, 'ackMs' => (hrtime(true) - $ackStart) / 1_000_000];
+                }
+                $receiver->close();
+                $write(['completed' => $completed, 'emptyPolls' => $empty, 'elapsedMs' => (hrtime(true) - $start) / 1_000_000]);
+                break;
             case 'ack': $delivery->acknowledge();
                 $write(['ok' => true]);
                 break;

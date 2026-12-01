@@ -155,3 +155,52 @@ it('documents live pagination when a smaller failure sequence commits after a la
         ->and($continued->nextCursor)->toBeNull()
         ->and(array_map(static fn ($item) => $item->messageId, $fresh->items))->toBe(['slow', 'fast-1', 'fast-2']);
 });
+
+it('drains mixed ready and expired work through independent concurrent consumers without duplicate ownership', function (): void {
+    $queue = $this->fixture->queue(['leaseMilliseconds' => 60_000]);
+    $expected = [];
+    foreach (range(1, 12) as $index) {
+        $id = 'expired-' . $index;
+        $queue->publisher()->publish($this->fixture->message($id));
+        $receiver = $queue->receiver();
+        expect($receiver->receive()->metadata()->deliveryCount)->toBe(1);
+        $receiver->close();
+        $expected[$id] = 2;
+    }
+    $table = $this->fixture->table();
+    $this->fixture->execute("UPDATE $table SET lease_until = clock_timestamp() - interval '1 second' WHERE state = 'leased'");
+    foreach (range(1, 12) as $index) {
+        $id = 'ready-' . $index;
+        $queue->publisher()->publish($this->fixture->message($id));
+        $expected[$id] = 1;
+    }
+
+    $processes = [];
+    try {
+        foreach (range(1, 4) as $index) {
+            $processes[] = new Process($this->fixture, ['leaseMilliseconds' => 60_000]);
+        }
+        foreach ($processes as $process) {
+            $process->send(['op' => 'drain', 'limit' => count($expected)]);
+        }
+        $observed = [];
+        foreach ($processes as $process) {
+            $result = $process->read(15);
+            expect($result)->toHaveKey('completed');
+            foreach ($result['completed'] as $entry) {
+                expect(array_key_exists($entry['id'], $observed))->toBeFalse();
+                $observed[$entry['id']] = $entry['deliveryCount'];
+            }
+        }
+        ksort($expected);
+        ksort($observed);
+        expect($observed)->toBe($expected)
+            ->and((int) $this->fixture->row("SELECT count(*) AS count FROM $table WHERE state = 'completed'")['count'])->toBe(count($expected))
+            ->and($queue->failures()->page(new FailureQuery(10))->items)->toBeEmpty()
+            ->and($queue->receiver()->receive())->toBeNull();
+    } finally {
+        foreach ($processes as $process) {
+            $process->close();
+        }
+    }
+});

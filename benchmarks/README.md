@@ -50,3 +50,22 @@ due set first. Sparse due records after many live/future rows can still require
 a long scan, so the operation budget does not promise constant query cost.
 The two scripts use one caller and do not establish multi-consumer capacity,
 remote-network latency, replication failover behavior or business-effect speed.
+
+
+## Concurrent mixed claims
+
+`MixedClaimWorkload.php` prepares equal numbers of ready messages and expired
+reservations. It uses independent consumer processes and physical PostgreSQL
+connections, measures successful claim and acknowledgement latencies, and checks
+every logical identity and delivery count against the expected generation.
+The database must be explicitly configured through the same benchmark environment
+variables above.
+
+```sh
+php benchmarks/MixedClaimWorkload.php --consumers=4 --messages=128 --payload-bytes=131072
+```
+
+Preparation is outside timing. The reported elapsed time includes the bounded
+idle drain, so successful-operation percentiles are the primary comparison.
+Do not infer production throughput or exactly-once business effects from this
+controlled workload.
