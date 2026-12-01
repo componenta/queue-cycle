@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use Componenta\Queue\Cycle\QueueConfig;
+use Componenta\Queue\Cycle\Internal\Connection;
+use Componenta\Queue\Cycle\Internal\Receiver;
+use Componenta\Queue\Cycle\Internal\Store;
 use Componenta\Queue\Cycle\Schema;
 use Componenta\Queue\Cycle\Tests\Fixture;
 use Componenta\Queue\Exception\InvalidMessageException;
@@ -155,3 +158,35 @@ it('binds cursors to one installation and preserves them across ordinary new con
     expect(fn () => $queue->failures()->page(new FailureQuery(1, $cursor)))->toThrow(InvalidArgumentException::class);
     expect($queue->failures()->page(new FailureQuery(1))->items[0]->messageId)->toBe('replacement-1');
 });
+
+it('does not begin a new database poll after the receive wait deadline', function (int $wakeNanoseconds, bool $acquired): void {
+    $queue = $this->fixture->queue();
+    $config = new QueueConfig('jobs', 5_000, 3, 60_000, 60_000, 2_000, 10, 3);
+    $store = new Store(new Connection($this->fixture->database, $config->ioTimeoutMilliseconds), $config);
+    $now = 0;
+    $sleeps = [];
+    $receiver = new Receiver(
+        $store,
+        static function () use (&$now): int {
+            return $now;
+        },
+        function (int $microseconds) use ($queue, &$now, &$sleeps, $wakeNanoseconds): void {
+            $sleeps[] = $microseconds;
+            $now = $wakeNanoseconds;
+            $queue->publisher()->publish($this->fixture->message());
+        },
+    );
+
+    $delivery = $receiver->receive(10);
+    expect($sleeps)->toBe([3_000]);
+    if ($acquired) {
+        expect($delivery)->not->toBeNull();
+    } else {
+        expect($delivery)->toBeNull();
+        $delivery = $receiver->receive(0);
+        expect($delivery)->not->toBeNull()->and($sleeps)->toBe([3_000]);
+    }
+    expect($delivery->metadata()->deliveryCount)->toBe(1);
+    $delivery->acknowledge();
+    expect($receiver->receive())->toBeNull();
+})->with([[3_000_000, true], [10_000_000, false], [20_000_000, false]]);

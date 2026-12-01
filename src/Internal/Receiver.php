@@ -16,9 +16,19 @@ final class Receiver implements ReceiverInterface
 {
     private bool $closed = false;
     private ?Delivery $outstanding = null;
+    /** @var \Closure(): int */
+    private readonly \Closure $clock;
+    /** @var \Closure(int): void */
+    private readonly \Closure $sleep;
 
-    public function __construct(private readonly Store $store)
+    /**
+     * @param (\Closure(): int)|null $clock Monotonic nanosecond source.
+     * @param (\Closure(int): void)|null $sleep Interruptible microsecond wait.
+     */
+    public function __construct(private readonly Store $store, ?\Closure $clock = null, ?\Closure $sleep = null)
     {
+        $this->clock = $clock ?? self::nativeNanoseconds(...);
+        $this->sleep = $sleep ?? usleep(...);
     }
 
     public function receive(int $waitMilliseconds = 0): ?DeliveryInterface
@@ -30,8 +40,8 @@ final class Receiver implements ReceiverInterface
             throw new DeliveryStateException('Settle the outstanding delivery before receiving another.');
         }
         QueueConfig::duration($waitMilliseconds);
-        $start = hrtime(true);
         $budget = $waitMilliseconds * 1_000_000;
+        $start = $budget === 0 ? 0 : $this->nanoseconds();
         do {
             try {
                 $row = $this->store->reserve();
@@ -52,12 +62,46 @@ final class Receiver implements ReceiverInterface
                     throw $error;
                 }
             }
-            $remaining = $budget - (hrtime(true) - $start);
+            if ($budget === 0) {
+                return null;
+            }
+            $remaining = $budget - $this->elapsed($start);
             if ($remaining <= 0) {
                 return null;
             }
-            usleep((int) max(1, min(1_000_000, $this->store->config->pollIntervalMilliseconds * 1000, intdiv($remaining, 1000))));
-        } while (true);
+            ($this->sleep)(max(1, min(1_000_000, $this->store->config->pollIntervalMilliseconds * 1000, intdiv($remaining, 1000))));
+            // A wait may return late or be interrupted. Never start another
+            // database poll once the caller's polling budget is exhausted.
+        } while ($this->elapsed($start) < $budget);
+
+        return null;
+    }
+
+    private function nanoseconds(): int
+    {
+        $now = ($this->clock)();
+        if ($now < 0) {
+            throw new \RuntimeException('The receiver requires a non-negative monotonic reading.');
+        }
+        return $now;
+    }
+
+    private function elapsed(int $start): int
+    {
+        $now = $this->nanoseconds();
+        if ($now < $start) {
+            throw new \RuntimeException('The receiver clock moved backwards.');
+        }
+        return $now - $start;
+    }
+
+    private static function nativeNanoseconds(): int
+    {
+        $now = hrtime(true);
+        if (!is_int($now)) {
+            throw new \RuntimeException('The receiver requires a 64-bit monotonic clock.');
+        }
+        return $now;
     }
 
     public function close(): void
