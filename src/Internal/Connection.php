@@ -148,6 +148,20 @@ final class Connection
         return $this->driver->execute($sql, $parameters);
     }
 
+    /**
+     * A known single-row transition must not silently succeed when the
+     * database suppresses the write (for example through a trigger).
+     * @param array<string,mixed> $parameters
+     */
+    public function executeOne(string $sql, array $parameters): void
+    {
+        if ($this->execute($sql, $parameters) !== 1) {
+            // Ordinary transactions roll back; a staged operation may already
+            // have made earlier writes in its caller's transaction.
+            throw new \UnexpectedValueException('The queue write did not affect exactly one row.');
+        }
+    }
+
     public function table(string $name): string
     {
         if ($this->schema === null) {
