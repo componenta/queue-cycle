@@ -173,8 +173,9 @@ final readonly class Store
     public function find(string $id): ?FailedMessage
     {
         return $this->connection->transaction(function () use ($id): ?FailedMessage {
-            // PostgreSQL text cannot contain NUL; PDO must not alias it to an existing prefix.
-            if (str_contains($id, "\0")) {
+            // PostgreSQL UTF-8 text cannot represent invalid byte sequences or NUL.
+            // These opaque identifiers cannot designate a stored failure.
+            if (!self::representableFailureId($id)) {
                 return null;
             }
             $table = $this->failures();
@@ -185,14 +186,11 @@ final readonly class Store
 
     public function page(FailureQuery $query): FailurePage
     {
-        if ($query->limit === PHP_INT_MAX) {
-            throw new \InvalidArgumentException('The page limit must leave room for the continuation probe.');
-        }
         return $this->connection->transaction(function () use ($query): FailurePage {
             $after = $this->decodeCursor($query);
             $table = $this->failures();
             $filter = $query->status === null ? '' : ' AND status = :status';
-            $parameters = ['queue' => $this->config->queue, 'after' => $after, 'limit' => $query->limit + 1];
+            $parameters = ['queue' => $this->config->queue, 'after' => $after, 'limit' => $query->limit === PHP_INT_MAX ? PHP_INT_MAX : $query->limit + 1];
             if ($query->status !== null) {
                 $parameters['status'] = $query->status->value;
             }
@@ -394,7 +392,7 @@ final readonly class Store
     /** @return array{?Row,Row} */
     private function administrativeRows(string $id): array
     {
-        if (str_contains($id, "\0")) {
+        if (!self::representableFailureId($id)) {
             throw new FailureNotFoundException('The failure record does not exist in this queue.');
         }
         $failures = $this->failures();
@@ -473,6 +471,11 @@ final readonly class Store
         $values = $raw->headers->values;
         ksort($values, SORT_STRING);
         return json_encode((object) $values, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    private static function representableFailureId(string $id): bool
+    {
+        return $id !== '' && !str_contains($id, "\0") && preg_match('//u', $id) === 1;
     }
 
     private static function id(): string

@@ -111,3 +111,34 @@ it('preserves a large binary payload through lease renewal, retry, failure captu
     $queue->publisher()->publish($message);
     expect($receiver->receive())->toBeNull();
 });
+
+it('treats byte sequences that PostgreSQL text cannot represent as absent opaque failure identities', function (string $suffix): void {
+    $queue = $this->fixture->queue();
+    $queue->publisher()->publish($this->fixture->message());
+    $queue->receiver()->receive()->fail(new FailureDetails(FailureReason::Handler));
+    $store = $queue->failures();
+    $id = $store->page(new FailureQuery(1))->items[0]->failureId;
+    $invalid = $id . $suffix;
+
+    expect($store->find($invalid))->toBeNull()
+        ->and(fn () => $store->redrive($invalid))->toThrow(FailureNotFoundException::class)
+        ->and(fn () => $store->discard($invalid))->toThrow(FailureNotFoundException::class)
+        ->and($store->find($id)->summary->status)->toBe(FailureStatus::Pending);
+    $store->redrive($id);
+    $queue->receiver()->receive()->acknowledge();
+})->with(["\xff", "\xc0\xaf", "\xed\xa0\x80", "\0\xff"]);
+
+it('supports the largest positive failure page limit without integer overflow', function (): void {
+    $queue = $this->fixture->queue();
+    foreach (['first', 'second', 'third'] as $id) {
+        $queue->publisher()->publish($this->fixture->message($id));
+        $queue->receiver()->receive()->fail(new FailureDetails(FailureReason::Handler));
+    }
+    $store = $queue->failures();
+    $first = $store->page(new FailureQuery(1));
+    expect($first->nextCursor)->not->toBeNull();
+    $remaining = $store->page(new FailureQuery(PHP_INT_MAX, $first->nextCursor));
+    expect(array_map(static fn ($item) => $item->messageId, $remaining->items))->toBe(['second', 'third'])
+        ->and($remaining->nextCursor)->toBeNull()
+        ->and($store->page(new FailureQuery(PHP_INT_MAX))->items)->toHaveCount(3);
+});
