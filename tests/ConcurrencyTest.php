@@ -116,3 +116,42 @@ it('preserves pending failure identity while cleanup races a blocked redrive', f
     expect($redrive->read())->toBe(['ok' => true]);
     expect($queue->receiver()->receive()->metadata()->deliveryCount)->toBe(1);
 });
+
+it('documents live pagination when a smaller failure sequence commits after a later cursor', function (): void {
+    $queue = $this->fixture->queue(['leaseMilliseconds' => 60_000]);
+    $table = $this->fixture->table('queue_failures');
+    $function = '"' . $this->fixture->schema . '"."pause_failure"';
+    $this->fixture->execute("CREATE FUNCTION $function() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.logical_id = 'slow' THEN
+            PERFORM pg_advisory_xact_lock(hashtextextended(TG_TABLE_SCHEMA, 0));
+        END IF;
+        RETURN NEW;
+    END; $$");
+    $this->fixture->execute("CREATE TRIGGER pause_failure AFTER INSERT ON $table
+        FOR EACH ROW EXECUTE FUNCTION $function()");
+
+    $queue->publisher()->publish($this->fixture->message('slow'));
+    $slow = new Process($this->fixture, ['leaseMilliseconds' => 60_000, 'ioTimeoutMilliseconds' => 10_000]);
+    expect($slow->request(['op' => 'receive']))->toBe(['id' => 'slow', 'count' => 1]);
+    $key = ['schema' => $this->fixture->schema];
+    $this->fixture->row('SELECT pg_advisory_lock(hashtextextended(:schema, 0)) AS locked', $key);
+    try {
+        $slow->send(['op' => 'fail']);
+        $slow->awaitLock($this->fixture);
+        foreach (['fast-1', 'fast-2'] as $id) {
+            $queue->publisher()->publish($this->fixture->message($id));
+            $queue->receiver()->receive()->fail(new FailureDetails(FailureReason::Handler));
+        }
+        $first = $queue->failures()->page(new FailureQuery(1));
+        expect($first->items[0]->messageId)->toBe('fast-1')->and($first->nextCursor)->not->toBeNull();
+    } finally {
+        $this->fixture->row('SELECT pg_advisory_unlock(hashtextextended(:schema, 0)) AS unlocked', $key);
+    }
+    expect($slow->read())->toBe(['ok' => true]);
+
+    $continued = $queue->failures()->page(new FailureQuery(10, $first->nextCursor));
+    $fresh = $queue->failures()->page(new FailureQuery(10));
+    expect(array_map(static fn ($item) => $item->messageId, $continued->items))->toBe(['fast-2'])
+        ->and($continued->nextCursor)->toBeNull()
+        ->and(array_map(static fn ($item) => $item->messageId, $fresh->items))->toBe(['slow', 'fast-1', 'fast-2']);
+});

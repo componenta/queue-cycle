@@ -200,6 +200,12 @@ transaction. Failure pages contain summaries, not bodies, and use opaque cursors
 bound to the destination, installation and status filter. `find()` retrieves the
 raw snapshot and diagnostic details. There is no automatic re-enqueue operation.
 
+Pagination is a live administrative view, not a durable change feed. PostgreSQL
+assigns identity sequence values before transactions commit. A failure committed
+late with a sequence below the current cursor will not appear later in that
+traversal. Restart from the first page for a fresh view; use a separate durable
+change-feed mechanism for exhaustive incremental consumption.
+
 Failure IDs are matched exactly. An ID containing NUL cannot exist in this
 PostgreSQL profile: `find()` returns `null`, while `redrive()` and `discard()`
 throw `FailureNotFoundException`. It never addresses a truncated prefix.
