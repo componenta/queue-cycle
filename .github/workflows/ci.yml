@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: componenta/queue
-          ref: ea9a01a0d045c1b89242eacb9151c48d283d712b
+          ref: c84a85d0c5a46b85027852c518af51496b6ffa31
           path: componenta-queue
       - uses: shivammathur/setup-php@v2
         with:
