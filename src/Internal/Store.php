@@ -97,7 +97,7 @@ final readonly class Store
                 if ($candidate === null || ($expired !== null && $expired->instant('eligible_at') < $candidate->instant('eligible_at'))) {
                     $candidate = $expired;
                 }
-                $row = $candidate === null ? null : $this->connection->row("SELECT * FROM $table WHERE row_id = :id", ['id' => $candidate->string('row_id')]);
+                $row = $candidate === null ? null : $this->connection->row("SELECT row_id, state, available_at, lease_until, delivery_count, max_deliveries FROM $table WHERE row_id = :id", ['id' => $candidate->string('row_id')]);
                 if ($row === null) {
                     return null;
                 }
@@ -107,7 +107,10 @@ final readonly class Store
                     return null;
                 }
                 if ($row->integer('delivery_count') >= $row->integer('max_deliveries')) {
-                    $this->recordFailure($row, new FailureDetails(FailureReason::DeliveryLimit), $now);
+                    // Only failure capture needs the original payload here.
+                    $snapshot = $this->connection->row("SELECT * FROM $table WHERE row_id = :id", ['id' => $row->string('row_id')])
+                        ?? throw new TransportException('The locked message disappeared before failure capture.');
+                    $this->recordFailure($snapshot, new FailureDetails(FailureReason::DeliveryLimit), $now);
                     continue;
                 }
                 return $this->connection->row("UPDATE $table SET state = 'leased', lease_token = :token, lease_until = :until,
@@ -149,7 +152,7 @@ final readonly class Store
     public function fail(string $id, string $token, FailureDetails $details): void
     {
         $this->connection->transaction(function () use ($id, $token, $details): void {
-            [$row, $now] = $this->owned($id, $token);
+            [$row, $now] = $this->owned($id, $token, includePayload: true);
             $this->recordFailure($row, $details, $now);
         });
     }
@@ -359,10 +362,12 @@ final readonly class Store
     }
 
     /** @return array{Row,\DateTimeImmutable} */
-    private function owned(string $id, string $token): array
+    private function owned(string $id, string $token, bool $includePayload = false): array
     {
         $table = $this->ledger();
-        $row = $this->connection->row("SELECT * FROM $table WHERE queue_name = :queue AND row_id = :id FOR UPDATE", ['queue' => $this->config->queue, 'id' => $id]);
+        // Lease validation and successful settlement do not need the immutable body.
+        $columns = $includePayload ? '*' : 'state, lease_token, lease_until';
+        $row = $this->connection->row("SELECT $columns FROM $table WHERE queue_name = :queue AND row_id = :id FOR UPDATE", ['queue' => $this->config->queue, 'id' => $id]);
         $now = $this->connection->now();
         if ($row === null || $row->string('state') !== 'leased' || $row->nullableString('lease_token') !== $token || $row->instant('lease_until') <= $now) {
             throw new DeliveryLostException('This reservation no longer owns the queue record.');

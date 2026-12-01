@@ -83,3 +83,31 @@ it('does not address an existing failure through a NUL-suffixed identifier', fun
         expect($store->find($id)->summary->status)->toBe($operation === 'redrive' ? FailureStatus::Redriven : FailureStatus::Discarded);
     }
 })->with(['find', 'redrive', 'discard']);
+
+it('preserves a large binary payload through lease renewal, retry, failure capture, redrive and acknowledgement', function (): void {
+    $queue = $this->fixture->queue(['leaseMilliseconds' => 60_000]);
+    $message = $this->fixture->message(body: random_bytes(512 * 1024));
+    $queue->publisher()->publish($message);
+    $receiver = $queue->receiver();
+
+    $first = $receiver->receive();
+    expect($this->fixture->codec->decode($first->raw())->body)->toBe($message->body);
+    $first->lease()->renew(60_000);
+    $first->retry(0);
+
+    $second = $receiver->receive();
+    expect($second->raw()->body)->toBe($first->raw()->body)
+        ->and($second->metadata()->retryCount)->toBe(1);
+    $second->fail(new FailureDetails(FailureReason::Handler));
+    $store = $queue->failures();
+    $id = $store->page(new FailureQuery(1))->items[0]->failureId;
+    expect($store->find($id)->raw->body)->toBe($first->raw()->body);
+    $store->redrive($id);
+
+    $third = $receiver->receive();
+    expect($third->raw()->body)->toBe($first->raw()->body)
+        ->and($third->metadata()->retryCount)->toBe(0);
+    $third->acknowledge();
+    $queue->publisher()->publish($message);
+    expect($receiver->receive())->toBeNull();
+});
