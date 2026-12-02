@@ -14,6 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         postgres: ['16', '17', '18', '19']
+        dependencies: [latest]
+        include:
+          - postgres: '16'
+            dependencies: lowest
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -33,27 +37,19 @@ jobs:
       QUEUE_TEST_DSN: 'pgsql:host=127.0.0.1;port=5432;dbname=queue_conformance;connect_timeout=5'
       QUEUE_TEST_USER: queue_test
       QUEUE_TEST_PASSWORD: queue_test
-      COMPOSER: composer.dev.json
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: queue-cycle
-      - uses: actions/checkout@v4
-        with:
-          repository: componenta/queue
-          ref: e940a3c68aa31b890263b238af8758c8be522526
-          path: componenta-queue
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.5.13'
           extensions: json, mbstring, dom, xml, xmlwriter, pdo_pgsql, pcntl
           coverage: none
           tools: composer:v2
-      - run: php tools/development.php ../componenta-queue
-        working-directory: queue-cycle
-      - run: composer update --no-interaction --prefer-dist --no-progress
-        working-directory: queue-cycle
-      - run: COMPOSER=composer.json composer validate --strict
-        working-directory: queue-cycle
+      - run: composer validate --strict
+      - if: matrix.dependencies == 'lowest'
+        run: composer update --no-interaction --prefer-dist --no-progress --prefer-lowest --prefer-stable
+      - if: matrix.dependencies == 'latest'
+        run: composer update --no-interaction --prefer-dist --no-progress
+      - run: composer audit --locked
+      - run: composer check-platform-reqs
       - run: composer check
-        working-directory: queue-cycle

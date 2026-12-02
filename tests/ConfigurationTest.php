@@ -58,6 +58,26 @@ it('rejects non-UTF8 connection configuration before consuming and works after c
     expect($queue->receiver()->receive()->metadata()->deliveryCount)->toBe(1);
 });
 
+it('uses read committed for owned transactions and preserves the caller isolation', function (): void {
+    $this->fixture->execute('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    $connection = new Connection($this->fixture->database, 2_000);
+    $isolation = fn (): mixed => $this->fixture->row("SELECT current_setting('transaction_isolation') AS isolation")['isolation'];
+
+    expect($isolation())->toBe('repeatable read');
+    expect($connection->transaction($isolation))->toBe('read committed');
+    expect($isolation())->toBe('repeatable read');
+
+    $writer = $this->fixture->database->getDriver(DatabaseInterface::WRITE);
+    $writer->beginTransaction();
+    try {
+        $this->fixture->queue()->transactionalPublisher()->stage($this->fixture->message('staged', 'ordinary body'));
+        expect($isolation())->toBe('repeatable read');
+    } finally {
+        $writer->rollbackTransaction();
+    }
+    expect((int) $this->fixture->row('SELECT count(*) AS count FROM ' . $this->fixture->table())['count'])->toBe(0);
+});
+
 it('reads timestamps independently of session DateStyle without changing the borrowed session', function (): void {
     $queue = $this->fixture->queue();
     $this->fixture->execute("SET DateStyle TO 'SQL, DMY'");

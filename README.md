@@ -254,6 +254,8 @@ Adapter-owned transactions select `DateStyle = 'ISO, YMD'` locally so PostgreSQL
 timestamp results remain unambiguous and preserve microseconds. Commit or rollback
 restores the borrowed session's original setting. Transactional staging keeps the
 caller's DateStyle unchanged and uses explicitly formatted timestamp expressions.
+Adapter-owned operations use `READ COMMITTED`. Staging uses the isolation level
+of the caller's active transaction.
 
 `ioTimeoutMilliseconds` applies PostgreSQL `statement_timeout` and `lock_timeout`
 inside adapter-owned transactions only. These bound server-side statements and
@@ -285,7 +287,9 @@ COMPOSER=composer.dev.json composer update
 ```
 
 This keeps production `componenta/queue:^1.0` intact and permits only its actual
-1.0 development line in the local fixture. CI pins the reviewed core commit.
+1.0 development line in the local fixture. The reviewed source reference is
+`e940a3c68aa31b890263b238af8758c8be522526`. CI uses stable dependencies for
+PostgreSQL 16 through 19 and also checks the lowest graph on PostgreSQL 16.
 Set an explicit **isolated test database**; the test fixture creates and drops
 only its random per-test schemas.
 
@@ -300,7 +304,8 @@ drop privileges in that test database; the suite must not target production.
 Independent-process tests need `proc_open`, and the lost-COMMIT relay needs local
 TCP sockets. No SQLite database or mocked PDO substitutes for these tests.
 The bootstrap maps the portable contract suite shipped by the installed core
-package. It has no fallback to another checkout or another project's vendor tree.
+package at `tests/Support/PortableQueueContract.php`. The Queue release archive
+must include its `tests/Support` sources for this suite to run from a stable install.
 
 The suite shares the portable transport contract with the core in-memory
 adapter, then adds real transaction, lock, expiry, process-death and fault
