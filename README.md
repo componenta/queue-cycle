@@ -287,9 +287,9 @@ COMPOSER=composer.dev.json composer update
 ```
 
 This keeps production `componenta/queue:^1.0` intact and permits only its actual
-1.0 development line in the local fixture. The reviewed source reference is
-`e940a3c68aa31b890263b238af8758c8be522526`. CI uses stable dependencies for
-PostgreSQL 16 through 19 and also checks the lowest graph on PostgreSQL 16.
+1.0 development line in the local fixture. CI resolves the published Queue
+and Backoff tags from GitHub for PostgreSQL 16 through 19. PostgreSQL 16
+also runs against the lowest allowed dependencies.
 Set an explicit **isolated test database**; the test fixture creates and drops
 only its random per-test schemas.
 

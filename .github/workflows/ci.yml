@@ -46,10 +46,15 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer validate --strict
+      - name: Resolve Queue and Backoff releases from GitHub
+        run: |
+          composer config repositories.queue git https://github.com/componenta/queue.git
+          composer config repositories.backoff git https://github.com/componenta/backoff.git
       - if: matrix.dependencies == 'lowest'
         run: composer update --no-interaction --prefer-dist --no-progress --prefer-lowest --prefer-stable
       - if: matrix.dependencies == 'latest'
         run: composer update --no-interaction --prefer-dist --no-progress
+      - run: composer show componenta/queue
       - run: composer audit --locked
       - run: composer check-platform-reqs
       - run: composer check
