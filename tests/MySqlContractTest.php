@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace Componenta\Queue\Cycle\Tests;
 
+use Componenta\Queue\Codec\JsonMessageCodec;
 use Componenta\Queue\Cycle\MySqlQueue;
 use Componenta\Queue\Cycle\QueueConfig;
 use Componenta\Queue\Cycle\Schema;
+use Componenta\Queue\Exception\TransportException;
+use Componenta\Queue\Message;
 use Componenta\Queue\MessageCodecInterface;
+use Componenta\Queue\MessageLimits;
+use Componenta\Queue\MessageType;
+use Componenta\Queue\OperationOutcome;
 use Cycle\Database\Config\MySQL\DsnConnectionConfig;
 use Cycle\Database\Config\MySQLDriverConfig;
 use Cycle\Database\Database;
@@ -18,6 +24,9 @@ final class MySqlContractTest extends NativeSqlQueueContract
 {
     private ?PDO $admin = null;
     private ?string $schema = null;
+    private string $dsn;
+    private string $user;
+    private string $password;
 
     protected function setUp(): void
     {
@@ -28,25 +37,14 @@ final class MySqlContractTest extends NativeSqlQueueContract
         self::assertMatchesRegularExpression('/\A[1-9]\d{0,4}\z/', $port);
         self::assertLessThanOrEqual(65535, (int) $port);
 
-        $user = (string) (getenv('QUEUE_TEST_MYSQL_USER') ?: 'root');
-        $password = (string) getenv('QUEUE_TEST_MYSQL_PASSWORD');
-        $dsn = 'mysql:host=127.0.0.1;port=' . $port . ';charset=utf8mb4';
-        $this->admin = new PDO($dsn, $user, $password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $this->user = (string) (getenv('QUEUE_TEST_MYSQL_USER') ?: 'root');
+        $this->password = (string) getenv('QUEUE_TEST_MYSQL_PASSWORD');
+        $this->dsn = 'mysql:host=127.0.0.1;port=' . $port . ';charset=utf8mb4';
+        $this->admin = new PDO($this->dsn, $this->user, $this->password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $this->schema = 'queue_test_' . bin2hex(random_bytes(6));
         $this->admin->exec('CREATE DATABASE ' . $this->schema . ' CHARACTER SET utf8mb4');
 
-        $driver = MySQLDriver::create(new MySQLDriverConfig(
-            connection: new DsnConnectionConfig(
-                dsn: $dsn . ';dbname=' . $this->schema,
-                user: $user,
-                password: $password === '' ? null : $password,
-                options: [\Pdo\Mysql::ATTR_INIT_COMMAND => 'SET NAMES utf8mb4'],
-            ),
-            reconnect: false,
-            timezone: 'UTC',
-            queryCache: false,
-        ));
-        $this->database = new Database('queue', '', $driver);
+        $this->database = $this->connect($this->schema);
         Schema::install($this->database);
     }
 
@@ -58,6 +56,47 @@ final class MySqlContractTest extends NativeSqlQueueContract
         if ($this->admin !== null && $this->schema !== null) {
             $this->admin->exec('DROP DATABASE IF EXISTS ' . $this->schema);
         }
+    }
+
+    public function testConnectionFailureBeforeQueueOperationsIsNotApplied(): void
+    {
+        $database = $this->connect($this->schema . '_missing');
+        $codec = new JsonMessageCodec(new MessageLimits(4096, 16384, 2048, 8));
+        $queue = new MySqlQueue($database, new QueueConfig('jobs', 10_000, 10, 0, 0, 2_000, 10, 10), $codec);
+        $message = new Message('before-connection', new MessageType('test.connection', 1), 'recoverable');
+
+        $operations = [
+            'publish' => static fn () => $queue->publisher()->publish($message),
+            'receive' => static fn () => $queue->receiver()->receive(),
+            'install' => static fn () => Schema::install($database),
+            'stage' => static fn () => $queue->transactionalPublisher()->stage($message),
+        ];
+        foreach ($operations as $name => $operation) {
+            try {
+                $operation();
+                self::fail("$name should report that its connection attempt failed.");
+            } catch (TransportException $error) {
+                self::assertSame(OperationOutcome::NotApplied, $error->outcome, $name);
+                self::assertInstanceOf(\PDOException::class, $error->getPrevious(), $name);
+            }
+        }
+    }
+
+    private function connect(string $schema): Database
+    {
+        $driver = MySQLDriver::create(new MySQLDriverConfig(
+            connection: new DsnConnectionConfig(
+                dsn: $this->dsn . ';dbname=' . $schema,
+                user: $this->user,
+                password: $this->password === '' ? null : $this->password,
+                options: [\Pdo\Mysql::ATTR_INIT_COMMAND => 'SET NAMES utf8mb4'],
+            ),
+            reconnect: false,
+            timezone: 'UTC',
+            queryCache: false,
+        ));
+
+        return new Database('queue', '', $driver);
     }
 
     protected function newQueue(QueueConfig $config, MessageCodecInterface $codec): MySqlQueue

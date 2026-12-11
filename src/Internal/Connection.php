@@ -50,7 +50,7 @@ final class Connection
      */
     public function transaction(callable $operation, bool $writes = true): mixed
     {
-        if ($this->driver->getTransactionLevel() !== 0) {
+        if ($this->transactionLevelBeforeOperation() !== 0) {
             throw new TransportException('Ordinary queue operations cannot join an application transaction.');
         }
 
@@ -109,7 +109,7 @@ final class Connection
      */
     public function stage(callable $operation): mixed
     {
-        if ($this->driver->getTransactionLevel() < 1) {
+        if ($this->transactionLevelBeforeOperation() < 1) {
             throw new TransportException('Transactional staging requires an active application transaction.');
         }
         // The application owns transaction settings, commit, rollback and recovery here.
@@ -133,15 +133,19 @@ final class Connection
         }
 
         // MySQL DDL commits implicitly. An installation must never join a business transaction.
-        if ($this->driver->getTransactionLevel() !== 0) {
+        if ($this->transactionLevelBeforeOperation() !== 0) {
             throw new TransportException('Queue schema installation cannot join an application transaction.');
         }
-        $this->validatePlatform(installing: true);
-        $existing = $this->row("SELECT COUNT(*) AS installed
-            FROM information_schema.tables
-            WHERE table_schema = :schema AND table_name IN ('queue_messages', 'queue_failures')", ['schema' => $this->schema]);
-        if ($existing?->integer('installed') !== 0) {
-            throw new TransportException('MySQL queue schema installation requires both queue table names to be unused.');
+        try {
+            $this->validatePlatform(installing: true);
+            $existing = $this->row("SELECT COUNT(*) AS installed
+                FROM information_schema.tables
+                WHERE table_schema = :schema AND table_name IN ('queue_messages', 'queue_failures')", ['schema' => $this->schema]);
+            if ($existing?->integer('installed') !== 0) {
+                throw new TransportException('MySQL queue schema installation requires both queue table names to be unused.');
+            }
+        } catch (Throwable $error) {
+            throw $this->transactionFailure($error, begun: false, commitAttempted: false);
         }
 
         try {
@@ -299,6 +303,16 @@ final class Connection
         return $this->dialect === Dialect::Postgres
             ? $instant->format('Y-m-d H:i:s.uP')
             : $instant->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
+    }
+
+    private function transactionLevelBeforeOperation(): int
+    {
+        try {
+            // MySQL can connect while inspecting the transaction level.
+            return $this->driver->getTransactionLevel();
+        } catch (Throwable $error) {
+            throw new TransportException('The queue could not inspect the database transaction before starting its operation.', OperationOutcome::NotApplied, $error);
+        }
     }
 
     private function acquireSqliteWriteTransaction(): void
