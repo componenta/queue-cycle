@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Componenta\Queue\Cycle\Internal;
 
 use DateTimeImmutable;
+use DateTimeZone;
 use UnexpectedValueException;
 
 /** @internal Validates driver results before typed queue values are constructed. */
@@ -76,7 +77,7 @@ final readonly class Row
 
     public function instant(string $column): DateTimeImmutable
     {
-        return new DateTimeImmutable($this->string($column));
+        return new DateTimeImmutable($this->string($column), new DateTimeZone('UTC'));
     }
 
     public function nullableInstant(string $column): ?DateTimeImmutable

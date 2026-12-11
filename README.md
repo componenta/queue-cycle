@@ -1,6 +1,6 @@
 # Componenta Queue — Cycle Database adapter
 
-This package implements a durable PostgreSQL queue through Cycle Database. It
+This package implements durable queues on PostgreSQL, MySQL and SQLite through Cycle Database. It
 provides the publisher, managed receiver, failed-message store and cooperative
 lease interfaces defined by `componenta/queue`. Publication, claim, retry,
 acknowledgment, failure capture and redrive use short transactions on the
@@ -13,7 +13,7 @@ runtime dependency is [componenta/queue](https://github.com/componenta/queue).
 The [normative storage profile](https://github.com/componenta/queue/blob/main/docs/cycle-profile.md)
 defines ownership, durability and recovery semantics.
 
-## Requirements
+## PostgreSQL requirements
 
 - PHP **8.5.13+ within 8.x**, on a **64-bit** platform, with `pdo_pgsql`.
 - `cycle/database:^2.24` and `componenta/queue:^1.0`.
@@ -29,7 +29,34 @@ defines ownership, durability and recovery semantics.
 The adapter was verified on PostgreSQL 16.16, 17.12 and 18.7 before extraction
 from the core repository. The standalone package reruns that matrix and the same
 portable transport contract; see [verification evidence](docs/verification.md).
-MySQL, SQLite and other Cycle drivers are not supported by this package.
+
+## MySQL and SQLite
+
+Use the native `MySqlQueue` or `SqliteQueue` with the same `QueueConfig`,
+message codec, publisher, receiver, failure store and transactional publisher.
+`Schema::install()` selects the schema for the Cycle write driver.
+
+- **MySQL** requires `pdo_mysql` and MySQL 8.0.16 or later in the 8.x line.
+  Configure a selected database, UTF8MB4, strict SQL mode, foreign keys and
+  InnoDB. Use `\Pdo\Mysql::ATTR_INIT_COMMAND => 'SET NAMES utf8mb4'` in the
+  Cycle connection options. The I/O setting controls InnoDB lock waits at
+  whole-second precision and must be at least one second. Install the schema
+  explicitly with the queue table names unused. MySQL may commit DDL individually.
+- **SQLite** requires `pdo_sqlite`, SQLite 3.37 or later and foreign keys enabled
+  on the connection. Use a shared database file for several processes. The
+  adapter obtains the write transaction before reading candidates and uses the
+  configured busy timeout. Keep transactions short to limit writer contention.
+
+Both adapters use the database clock, fence expired reservations and retain
+the original bytes during failure capture and redrive. Their timestamps are
+stored and compared in UTC. The portable contract tests also cover binary
+payloads, deduplication, delayed retry, failure history and staged publication.
+
+For applications coming from CQRS Transport Cycle, create the Queue tables in
+the target database and drain the former transport tables with their existing
+worker before retiring that destination. Register commands and context with
+CQRS Queue. The transport tables and their pending records have their own
+persisted contract.
 
 ## Construct the adapter
 

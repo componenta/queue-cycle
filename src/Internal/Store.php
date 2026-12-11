@@ -37,33 +37,36 @@ final readonly class Store
     {
         QueueConfig::duration($delay);
         if (strlen($messageId) > 255) {
-            throw new InvalidMessageException('Logical IDs in the PostgreSQL profile are limited to 255 UTF-8 bytes.');
+            throw new InvalidMessageException('Logical IDs in Queue Cycle are limited to 255 UTF-8 bytes.');
         }
         $headers = self::headers($raw);
         $operation = function () use ($messageId, $raw, $headers, $delay): void {
             $table = $this->ledger();
             for ($attempt = 0; $attempt < 3; ++$attempt) {
                 $now = $this->connection->now();
-                $inserted = $this->connection->row("INSERT INTO $table
+                $rowId = self::id();
+                $inserted = $this->connection->insertMessage("INSERT INTO $table
                     (row_id, queue_name, logical_id, raw_body, raw_headers, original_delay_ms, state, generation, retry_count, delivery_count, lifetime_deliveries, redrive_count, max_deliveries, available_at, created_at)
-                    VALUES (:row_id, :queue, :id, :body, :headers, :delay, 'ready', 1, 0, 0, 0, 0, :maximum, :available, :created)
-                    ON CONFLICT (queue_name, logical_id) DO NOTHING RETURNING row_id", [
-                    'row_id' => self::id(), 'queue' => $this->config->queue, 'id' => $messageId,
+                    VALUES (:row_id, :queue, :id, :body, :headers, :delay, 'ready', 1, 0, 0, 0, 0, :maximum, :available, :created)", [
+                    'row_id' => $rowId, 'queue' => $this->config->queue, 'id' => $messageId,
                     'body' => new Parameter($raw->body, \PDO::PARAM_LOB), 'headers' => new Parameter($headers, \PDO::PARAM_LOB),
                     'delay' => $delay, 'maximum' => $this->config->maxDeliveries,
-                    'available' => Connection::format($now), 'created' => Connection::format($now),
+                    'available' => $this->connection->format($now), 'created' => $this->connection->format($now),
                 ]);
-                if ($inserted !== null) {
+                if ($inserted) {
                     // The unique-key arbitration may have waited. Anchor the delay after owning the inserted row.
                     $accepted = $this->connection->now();
+                    if ($this->connection->dialect === Dialect::MySql && $delay === 0 && $accepted == $now) {
+                        return;
+                    }
                     $this->connection->executeOne("UPDATE $table SET created_at = :created, available_at = :available WHERE row_id = :row_id", [
-                        'created' => Connection::format($accepted),
-                        'available' => Connection::format($this->connection->after($accepted, $delay)),
-                        'row_id' => $inserted->string('row_id'),
+                        'created' => $this->connection->format($accepted),
+                        'available' => $this->connection->format($this->connection->after($accepted, $delay)),
+                        'row_id' => $rowId,
                     ]);
                     return;
                 }
-                $existing = $this->connection->row("SELECT raw_body, raw_headers, original_delay_ms FROM $table WHERE queue_name = :queue AND logical_id = :id FOR UPDATE", ['queue' => $this->config->queue, 'id' => $messageId]);
+                $existing = $this->connection->row("SELECT raw_body, raw_headers, original_delay_ms FROM $table WHERE queue_name = :queue AND logical_id = :id" . $this->connection->dialect->lockClause(), ['queue' => $this->config->queue, 'id' => $messageId]);
                 if ($existing === null) {
                     // A terminal record was cleaned between unique arbitration and the row lock.
                     continue;
@@ -85,14 +88,14 @@ final readonly class Store
             for ($maintenance = 0; $maintenance < $this->config->maintenanceLimit; ++$maintenance) {
                 // Constant range bounds let each partial index stop at its first eligible row.
                 // Taking the older of both heads prevents ready traffic starving crash recovery.
-                $bound = Connection::format($this->connection->now());
+                $bound = $this->connection->format($this->connection->now());
                 $parameters = ['queue' => $this->config->queue, 'bound' => $bound];
                 $ready = $this->connection->row("SELECT row_id, available_at AS eligible_at FROM $table
                     WHERE queue_name = :queue AND state = 'ready' AND available_at <= :bound
-                    ORDER BY available_at, row_id LIMIT 1 FOR UPDATE SKIP LOCKED", $parameters);
+                    ORDER BY available_at, row_id LIMIT 1" . $this->connection->dialect->lockClause(skipLocked: true), $parameters);
                 $expired = $this->connection->row("SELECT row_id, lease_until AS eligible_at FROM $table
                     WHERE queue_name = :queue AND state = 'leased' AND lease_until <= :bound
-                    ORDER BY lease_until, row_id LIMIT 1 FOR UPDATE SKIP LOCKED", $parameters);
+                    ORDER BY lease_until, row_id LIMIT 1" . $this->connection->dialect->lockClause(skipLocked: true), $parameters);
                 $candidate = $ready;
                 if ($candidate === null || ($expired !== null && $expired->instant('eligible_at') < $candidate->instant('eligible_at'))) {
                     $candidate = $expired;
@@ -114,12 +117,21 @@ final readonly class Store
                     $this->recordFailure($snapshot, new FailureDetails(FailureReason::DeliveryLimit), $now);
                     continue;
                 }
-                return $this->connection->row("UPDATE $table SET state = 'leased', lease_token = :token, lease_until = :until,
+                $sql = "UPDATE $table SET state = 'leased', lease_token = :token, lease_until = :until,
                     received_at = :received, delivery_count = delivery_count + 1, lifetime_deliveries = lifetime_deliveries + 1
-                    WHERE row_id = :id RETURNING *", [
-                    'token' => self::id(), 'until' => Connection::format($this->connection->after($now, $this->config->leaseMilliseconds)),
-                    'received' => Connection::format($now), 'id' => $row->string('row_id'),
-                ]) ?? throw new \UnexpectedValueException('The reservation write returned no row.');
+                    WHERE row_id = :id";
+                $reservation = [
+                    'token' => self::id(), 'until' => $this->connection->format($this->connection->after($now, $this->config->leaseMilliseconds)),
+                    'received' => $this->connection->format($now), 'id' => $row->string('row_id'),
+                ];
+                if ($this->connection->dialect === Dialect::MySql) {
+                    $this->connection->executeOne($sql, $reservation);
+                    $result = $this->connection->row("SELECT * FROM $table WHERE row_id = :id", ['id' => $reservation['id']]);
+                } else {
+                    $result = $this->connection->row($sql . ' RETURNING *', $reservation);
+                }
+
+                return $result ?? throw new \UnexpectedValueException('The reservation write returned no row.');
             }
             return null;
         });
@@ -132,7 +144,7 @@ final readonly class Store
             $table = $this->ledger();
             $this->connection->executeOne("UPDATE $table SET state = 'completed', lease_token = NULL, lease_until = NULL,
                 terminal_at = :now, dedup_until = :retained WHERE row_id = :id", [
-                'now' => Connection::format($now), 'retained' => $this->retained($now, $this->config->dedupRetentionMilliseconds), 'id' => $id,
+                'now' => $this->connection->format($now), 'retained' => $this->retained($now, $this->config->dedupRetentionMilliseconds), 'id' => $id,
             ]);
         });
     }
@@ -145,7 +157,7 @@ final readonly class Store
             $table = $this->ledger();
             $this->connection->executeOne("UPDATE $table SET state = 'ready', lease_token = NULL, lease_until = NULL,
                 retry_count = retry_count + 1, available_at = :available WHERE row_id = :id", [
-                'available' => Connection::format($this->connection->after($now, $delay)), 'id' => $id,
+                'available' => $this->connection->format($this->connection->after($now, $delay)), 'id' => $id,
             ]);
         });
     }
@@ -162,10 +174,13 @@ final readonly class Store
     {
         QueueConfig::duration($milliseconds, true);
         return $this->connection->transaction(function () use ($id, $token, $milliseconds): LeaseSnapshot {
-            [, $now] = $this->owned($id, $token);
+            [$row, $now] = $this->owned($id, $token);
             $until = $this->connection->after($now, $milliseconds);
+            if ($this->connection->dialect === Dialect::MySql && $until == $row->instant('lease_until')) {
+                return new LeaseSnapshot($until);
+            }
             $table = $this->ledger();
-            $this->connection->executeOne("UPDATE $table SET lease_until = :until WHERE row_id = :id", ['until' => Connection::format($until), 'id' => $id]);
+            $this->connection->executeOne("UPDATE $table SET lease_until = :until WHERE row_id = :id", ['until' => $this->connection->format($until), 'id' => $id]);
             return new LeaseSnapshot($until);
         });
     }
@@ -181,7 +196,7 @@ final readonly class Store
             $table = $this->failures();
             $row = $this->connection->row("SELECT * FROM $table WHERE queue_name = :queue AND failure_id = :id", ['queue' => $this->config->queue, 'id' => $id]);
             return $row === null ? null : new FailedMessage($this->summary($row), self::raw($row), $this->metadata($row), new FailureDetails(FailureReason::from($row->string('reason')), $row->nullableString('exception_type'), $row->nullableString('description')));
-        });
+        }, writes: false);
     }
 
     public function page(FailureQuery $query): FailurePage
@@ -190,7 +205,7 @@ final readonly class Store
             $after = $this->decodeCursor($query);
             $table = $this->failures();
             $filter = $query->status === null ? '' : ' AND status = :status';
-            $parameters = ['queue' => $this->config->queue, 'after' => $after, 'limit' => $query->limit === PHP_INT_MAX ? PHP_INT_MAX : $query->limit + 1];
+            $parameters = ['queue' => $this->config->queue, 'after' => $after, 'limit' => new Parameter($query->limit === PHP_INT_MAX ? PHP_INT_MAX : $query->limit + 1, \PDO::PARAM_INT)];
             if ($query->status !== null) {
                 $parameters['status'] = $query->status->value;
             }
@@ -202,7 +217,7 @@ final readonly class Store
             $last = $rows === [] ? null : $rows[array_key_last($rows)];
             $cursor = $more && $last !== null ? $this->encodeCursor($last->integer('sequence'), $query->status) : null;
             return new FailurePage(array_map($this->summary(...), $rows), $cursor);
-        });
+        }, writes: false);
     }
 
     public function redrive(string $id, int $delay): void
@@ -233,12 +248,12 @@ final readonly class Store
                 retry_count = 0, delivery_count = 0, received_at = NULL,
                 redrive_count = redrive_count + 1, max_deliveries = :maximum, available_at = :available,
                 terminal_at = NULL, dedup_until = NULL WHERE row_id = :id", [
-                'maximum' => $this->config->maxDeliveries, 'available' => Connection::format($this->connection->after($now, $delay)), 'id' => $ledger->string('row_id'),
+                'maximum' => $this->config->maxDeliveries, 'available' => $this->connection->format($this->connection->after($now, $delay)), 'id' => $ledger->string('row_id'),
             ]);
             $failures = $this->failures();
             $this->connection->executeOne("UPDATE $failures SET status = 'redriven', redrive_delay_ms = :delay, redrive_generation = :generation,
                 resolved_at = :resolved, retained_until = :retained WHERE failure_id = :id", [
-                'delay' => $delay, 'generation' => $generation + 1, 'resolved' => Connection::format($now),
+                'delay' => $delay, 'generation' => $generation + 1, 'resolved' => $this->connection->format($now),
                 'retained' => $this->retained($now, $this->config->failureRetentionMilliseconds), 'id' => $id,
             ]);
         });
@@ -258,11 +273,11 @@ final readonly class Store
             $now = $this->connection->now();
             $table = $this->ledger();
             $this->connection->executeOne("UPDATE $table SET state = 'discarded', current_failure_id = NULL, terminal_at = :now, dedup_until = :retained WHERE row_id = :id", [
-                'now' => Connection::format($now), 'retained' => $this->retained($now, $this->config->dedupRetentionMilliseconds), 'id' => $ledger->string('row_id'),
+                'now' => $this->connection->format($now), 'retained' => $this->retained($now, $this->config->dedupRetentionMilliseconds), 'id' => $ledger->string('row_id'),
             ]);
             $failures = $this->failures();
             $this->connection->executeOne("UPDATE $failures SET status = 'discarded', resolved_at = :resolved, retained_until = :retained WHERE failure_id = :id", [
-                'resolved' => Connection::format($now), 'retained' => $this->retained($now, $this->config->failureRetentionMilliseconds), 'id' => $id,
+                'resolved' => $this->connection->format($now), 'retained' => $this->retained($now, $this->config->failureRetentionMilliseconds), 'id' => $id,
             ]);
         });
     }
@@ -277,7 +292,7 @@ final readonly class Store
             $deleted = $removed = $detached = 0;
             $table = $this->ledger();
             $failures = $this->failures();
-            $bound = Connection::format($this->connection->now());
+            $bound = $this->connection->format($this->connection->now());
             // Acquire every ledger lock before any failure lock. Resolved history can
             // expire while a later generation is active and must not stall cleanup.
             // The independent indexed guard skips live/future ledgers when no
@@ -289,10 +304,10 @@ final readonly class Store
                         AND due_f.ledger_id IS NOT NULL AND due_f.status <> 'pending' AND due_f.retained_until <= :history_guard_bound))
                     AND m.queue_name = :queue AND ((m.state IN ('completed', 'discarded') AND m.dedup_until <= :terminal_bound)
                         OR EXISTS (SELECT 1 FROM $failures AS f WHERE f.ledger_id = m.row_id AND f.status <> 'pending' AND f.retained_until <= :history_bound))
-                ORDER BY m.row_id LIMIT :limit FOR UPDATE OF m SKIP LOCKED", [
+                ORDER BY m.row_id LIMIT :limit" . $this->connection->dialect->lockClause(skipLocked: true, alias: 'm'), [
                 'terminal_guard_queue' => $this->config->queue, 'history_guard_queue' => $this->config->queue,
                 'terminal_guard_bound' => $bound, 'history_guard_bound' => $bound,
-                'queue' => $this->config->queue, 'terminal_bound' => $bound, 'history_bound' => $bound, 'limit' => $limit,
+                'queue' => $this->config->queue, 'terminal_bound' => $bound, 'history_bound' => $bound, 'limit' => new Parameter($limit, \PDO::PARAM_INT),
             ]);
             foreach ($ledgers as $ledger) {
                 if ($remaining === 0) {
@@ -303,11 +318,11 @@ final readonly class Store
                 $terminalDue = in_array($ledger->string('state'), ['completed', 'discarded'], true)
                     && $dedupUntil !== null && $dedupUntil <= $now;
                 $filter = $terminalDue ? '' : " AND status <> 'pending' AND retained_until <= :bound";
-                $parameters = ['id' => $ledger->string('row_id'), 'limit' => $remaining];
+                $parameters = ['id' => $ledger->string('row_id'), 'limit' => new Parameter($remaining, \PDO::PARAM_INT)];
                 if (!$terminalDue) {
-                    $parameters['bound'] = Connection::format($now);
+                    $parameters['bound'] = $this->connection->format($now);
                 }
-                $history = $this->connection->rows("SELECT failure_id, status, retained_until FROM $failures WHERE ledger_id = :id $filter ORDER BY failure_id LIMIT :limit FOR UPDATE SKIP LOCKED", $parameters);
+                $history = $this->connection->rows("SELECT failure_id, status, retained_until FROM $failures WHERE ledger_id = :id $filter ORDER BY failure_id LIMIT :limit" . $this->connection->dialect->lockClause(skipLocked: true), $parameters);
                 foreach ($history as $item) {
                     if ($item->string('status') === 'pending' || $ledger->nullableString('current_failure_id') === $item->string('failure_id')) {
                         throw new TransportException('Cleanup cannot resolve the current pending failure.');
@@ -331,8 +346,8 @@ final readonly class Store
             if ($remaining > 0) {
                 $history = $this->connection->rows("SELECT failure_id, retained_until FROM $failures
                     WHERE queue_name = :queue AND ledger_id IS NULL AND status <> 'pending' AND retained_until <= :bound
-                    ORDER BY failure_id LIMIT :limit FOR UPDATE SKIP LOCKED", [
-                    'queue' => $this->config->queue, 'bound' => Connection::format($this->connection->now()), 'limit' => $remaining,
+                    ORDER BY failure_id LIMIT :limit" . $this->connection->dialect->lockClause(skipLocked: true), [
+                    'queue' => $this->config->queue, 'bound' => $this->connection->format($this->connection->now()), 'limit' => new Parameter($remaining, \PDO::PARAM_INT),
                 ]);
                 foreach ($history as $failure) {
                     if ($failure->instant('retained_until') > $this->connection->now()) {
@@ -366,7 +381,7 @@ final readonly class Store
         $table = $this->ledger();
         // Lease validation and successful settlement do not need the immutable body.
         $columns = $includePayload ? '*' : 'state, lease_token, lease_until';
-        $row = $this->connection->row("SELECT $columns FROM $table WHERE queue_name = :queue AND row_id = :id FOR UPDATE", ['queue' => $this->config->queue, 'id' => $id]);
+        $row = $this->connection->row("SELECT $columns FROM $table WHERE queue_name = :queue AND row_id = :id" . $this->connection->dialect->lockClause(), ['queue' => $this->config->queue, 'id' => $id]);
         $now = $this->connection->now();
         if ($row === null || $row->string('state') !== 'leased' || $row->nullableString('lease_token') !== $token || $row->instant('lease_until') <= $now) {
             throw new DeliveryLostException('This reservation no longer owns the queue record.');
@@ -383,7 +398,7 @@ final readonly class Store
             'id' => $id, 'ledger' => $row->string('row_id'), 'queue' => $this->config->queue, 'logical_id' => $row->string('logical_id'), 'generation' => $row->integer('generation'),
             'body' => new Parameter($row->string('raw_body'), \PDO::PARAM_LOB), 'headers' => new Parameter($row->string('raw_headers'), \PDO::PARAM_LOB),
             'retry_count' => $row->integer('retry_count'), 'delivery_count' => $row->integer('delivery_count'), 'received_at' => $row->string('received_at'),
-            'failed_at' => Connection::format($now), 'reason' => $details->reason->value, 'exception_type' => $details->exceptionType, 'description' => $details->description,
+            'failed_at' => $this->connection->format($now), 'reason' => $details->reason->value, 'exception_type' => $details->exceptionType, 'description' => $details->description,
         ]);
         $table = $this->ledger();
         $this->connection->executeOne("UPDATE $table SET state = 'failed', current_failure_id = :failure, lease_token = NULL, lease_until = NULL WHERE row_id = :id", ['failure' => $id, 'id' => $row->string('row_id')]);
@@ -400,9 +415,9 @@ final readonly class Store
         $ledger = null;
         if ($lookup !== null && $lookup->nullableString('ledger_id') !== null) {
             $table = $this->ledger();
-            $ledger = $this->connection->row("SELECT * FROM $table WHERE queue_name = :queue AND row_id = :id FOR UPDATE", ['queue' => $this->config->queue, 'id' => $lookup->nullableString('ledger_id')]);
+            $ledger = $this->connection->row("SELECT * FROM $table WHERE queue_name = :queue AND row_id = :id" . $this->connection->dialect->lockClause(), ['queue' => $this->config->queue, 'id' => $lookup->nullableString('ledger_id')]);
         }
-        $failure = $this->connection->row("SELECT * FROM $failures WHERE queue_name = :queue AND failure_id = :id FOR UPDATE", ['queue' => $this->config->queue, 'id' => $id]);
+        $failure = $this->connection->row("SELECT * FROM $failures WHERE queue_name = :queue AND failure_id = :id" . $this->connection->dialect->lockClause(), ['queue' => $this->config->queue, 'id' => $id]);
         if ($failure === null) {
             throw new FailureNotFoundException('The failure record does not exist in this queue.');
         }
@@ -453,7 +468,7 @@ final readonly class Store
 
     private function retained(\DateTimeImmutable $now, ?int $milliseconds): ?string
     {
-        return $milliseconds === null ? null : Connection::format($this->connection->after($now, $milliseconds));
+        return $milliseconds === null ? null : $this->connection->format($this->connection->after($now, $milliseconds));
     }
 
     private function ledger(): string

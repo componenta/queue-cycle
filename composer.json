@@ -1,16 +1,22 @@
 {
     "name": "componenta/queue-cycle",
-    "description": "Transactional PostgreSQL queue adapter for Componenta Queue using Cycle Database.",
+    "description": "Transactional database queue adapter for Componenta Queue using Cycle Database.",
     "type": "library",
     "license": "MIT",
     "require": {
         "php": "^8.5.13",
         "php-64bit": "^8.5.13",
-        "ext-pdo_pgsql": "*",
+        "ext-pdo": "*",
         "componenta/queue": "^1.0",
         "cycle/database": "^2.24"
     },
+    "suggest": {
+        "ext-pdo_mysql": "Required for MySqlQueue.",
+        "ext-pdo_pgsql": "Required for PostgresQueue.",
+        "ext-pdo_sqlite": "Required for SqliteQueue."
+    },
     "require-dev": {
+        "ext-pdo_sqlite": "*",
         "friendsofphp/php-cs-fixer": "^3.95",
         "pestphp/pest": "^4.7",
         "phpstan/phpstan": "^2.3"

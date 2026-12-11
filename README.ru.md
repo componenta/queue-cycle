@@ -1,4 +1,4 @@
-# Componenta Queue — PostgreSQL / Cycle Database
+# Componenta Queue — Cycle Database
 
 Постоянная очередь для [Componenta Queue](https://github.com/componenta/queue).
 Пакет использует Cycle Database напрямую и не зависит от Componenta App или CQRS.
@@ -26,6 +26,21 @@
 созданные этой транзакцией объекты и сохраняет существующие.
 При `IndeterminateOperationException` перед повтором нужно проверить фактическое
 состояние базы.
+
+## MySQL и SQLite
+
+Для MySQL используйте `MySqlQueue` с драйвером `pdo_mysql` и сервером
+MySQL 8.0.16+ из ветки 8.x. У очереди должны быть таблицы InnoDB, проверка
+внешних ключей и строгий SQL-режим. Передайте
+`\Pdo\Mysql::ATTR_INIT_COMMAND => 'SET NAMES utf8mb4'` в параметрах подключения
+Cycle. Для SQLite используйте `SqliteQueue` с `pdo_sqlite`, SQLite 3.37+
+и включёнными внешними ключами.
+`Schema::install()` выбирает схему по драйверу записи.
+
+В обоих вариантах время поставляет БД, подтверждение привязано к текущей
+доставке, а отказ и повтор сохраняют исходное сообщение. SQLite получает
+право записи перед выбором сообщения. MySQL ограничивает ожидание блокировок
+с точностью до секунды.
 
 ## Пагинация ошибок
 

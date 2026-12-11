@@ -10,7 +10,7 @@ use Componenta\Queue\MessageCodecInterface;
 
 final readonly class TransactionalPublisher
 {
-    /** @internal Obtain this participant from PostgresQueue. */
+    /** @internal Obtain this participant from a Cycle queue. */
     public function __construct(private Store $store, private MessageCodecInterface $codec)
     {
     }

@@ -1,4 +1,4 @@
-name: Queue PostgreSQL checks
+name: Queue Cycle checks
 
 on:
   push:
@@ -33,16 +33,31 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+      mysql:
+        image: ${{ matrix.postgres == '18' && 'mysql:8.4' || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: queue_test
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       QUEUE_TEST_DSN: 'pgsql:host=127.0.0.1;port=5432;dbname=queue_conformance;connect_timeout=5'
       QUEUE_TEST_USER: queue_test
       QUEUE_TEST_PASSWORD: queue_test
+      QUEUE_TEST_MYSQL_PORT: ${{ matrix.postgres == '18' && '3306' || '' }}
+      QUEUE_TEST_MYSQL_USER: root
+      QUEUE_TEST_MYSQL_PASSWORD: queue_test
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.5.13'
-          extensions: json, mbstring, dom, xml, xmlwriter, pdo_pgsql, pcntl
+          extensions: json, mbstring, dom, xml, xmlwriter, pdo_pgsql, pdo_mysql, pdo_sqlite, pcntl
           coverage: none
           tools: composer:v2
       - run: composer validate --strict
