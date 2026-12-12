@@ -8,7 +8,8 @@ permissions:
   contents: read
 
 env:
-  QUEUE_SOURCE_SHA: '5865cc7095ab31286758e6bf2b2a1c006c386033'
+  QUEUE_SOURCE_SHA: 'f716e148856f0f5ed1885718e852832b8d333b6f'
+  REDIS_SOURCE_SHA: '577091c30c50b5a1132c646fa4b2a2818e5d78e7'
 
 jobs:
   postgres:
@@ -64,11 +65,21 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer validate --strict
-      - name: Pin Queue for the shared receive deadline branch
-        if: github.ref == 'refs/heads/test-audit/shared-queue-deadline'
+      - name: Check out the shared Redis transport
+        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
+        uses: actions/checkout@v4
+        with:
+          repository: componenta/redis
+          ref: ${{ env.REDIS_SOURCE_SHA }}
+          path: .integration-redis
+          persist-credentials: false
+      - name: Pin Queue with the shared Redis transport and Clock deadline
+        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git -C .integration-redis rev-parse HEAD)" = "$REDIS_SOURCE_SHA"
+          composer config --json repositories.unified-redis '{"type":"path","url":".integration-redis","options":{"symlink":false,"versions":{"componenta/redis":"1.0.0"}}}'
           manifest="$RUNNER_TEMP/queue-composer.json"
           curl --fail --silent --show-error --location --retry 3 \
             "https://raw.githubusercontent.com/componenta/queue/$QUEUE_SOURCE_SHA/composer.json" \
@@ -76,7 +87,7 @@ jobs:
           repository="$(php -r '
               $package = json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR);
               $sha = getenv("QUEUE_SOURCE_SHA");
-              $package["version"] = "1.0.0";
+              $package["version"] = "1.1.0";
               $package["dist"] = [
                   "type" => "zip",
                   "url" => "https://api.github.com/repos/componenta/queue/zipball/" . $sha,
@@ -90,9 +101,10 @@ jobs:
       - if: matrix.dependencies == 'latest'
         run: composer update --no-interaction --prefer-dist --no-progress
       - name: Verify the installed Queue commit
-        if: github.ref == 'refs/heads/test-audit/shared-queue-deadline'
+        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
         shell: bash
         run: |
+          diff -qr .integration-redis/src vendor/componenta/redis/src
           php -r '
               require "vendor/autoload.php";
               $lock = json_decode(file_get_contents("composer.lock"), true, flags: JSON_THROW_ON_ERROR);
