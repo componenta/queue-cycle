@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  QUEUE_SOURCE_SHA: 'f29dbace8e674d6e9ada560dfed458a8e90c7794'
+  QUEUE_SOURCE_SHA: '5865cc7095ab31286758e6bf2b2a1c006c386033'
 
 jobs:
   postgres:
@@ -65,7 +65,7 @@ jobs:
           tools: composer:v2
       - run: composer validate --strict
       - name: Pin Queue for the shared receive deadline branch
-        if: github.ref == 'refs/heads/refactor/shared-queue-deadline'
+        if: github.ref == 'refs/heads/test-audit/shared-queue-deadline'
         shell: bash
         run: |
           set -euo pipefail
@@ -90,7 +90,7 @@ jobs:
       - if: matrix.dependencies == 'latest'
         run: composer update --no-interaction --prefer-dist --no-progress
       - name: Verify the installed Queue commit
-        if: github.ref == 'refs/heads/refactor/shared-queue-deadline'
+        if: github.ref == 'refs/heads/test-audit/shared-queue-deadline'
         shell: bash
         run: |
           php -r '
