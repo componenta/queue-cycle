@@ -210,3 +210,34 @@ it('does not begin a new database poll after the receive wait deadline', functio
     $delivery->acknowledge();
     expect($receiver->receive())->toBeNull();
 })->with([[3_000_000, true], [10_000_000, false], [20_000_000, false]]);
+
+it('bounds SQL receiver pauses by the remaining wait and sleep limits', function (
+    int $waitMilliseconds,
+    int $elapsedNanoseconds,
+    int $pollMilliseconds,
+    int $expectedSleepMicroseconds,
+): void {
+    $config = new QueueConfig('jobs', 5_000, 3, 60_000, 60_000, 2_000, 10, $pollMilliseconds);
+    $store = new Store(new Connection($this->fixture->database, $config->ioTimeoutMilliseconds), $config);
+    $now = 0;
+    $sleeps = [];
+    $receiver = new Receiver(
+        $store,
+        static function () use (&$now, $elapsedNanoseconds): int {
+            $sample = $now;
+            $now = max($now, $elapsedNanoseconds);
+            return $sample;
+        },
+        static function (int $microseconds) use (&$now, &$sleeps, $waitMilliseconds): void {
+            $sleeps[] = $microseconds;
+            $now = $waitMilliseconds * 1_000_000;
+        },
+    );
+
+    expect($receiver->receive($waitMilliseconds))->toBeNull()
+        ->and($sleeps)->toBe([$expectedSleepMicroseconds]);
+})->with([
+    'remaining nanoseconds round down' => [2, 999_001, 10, 1_000],
+    'a positive sub-microsecond remainder waits at least once' => [1, 999_999, 10, 1],
+    'a single pause never exceeds a second' => [2_000, 0, 1_800, 1_000_000],
+]);
