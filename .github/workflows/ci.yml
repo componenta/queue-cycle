@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  QUEUE_SOURCE_SHA: 'f29dbace8e674d6e9ada560dfed458a8e90c7794'
+
 jobs:
   postgres:
     runs-on: ubuntu-latest
@@ -61,10 +64,48 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer validate --strict
+      - name: Pin Queue for the shared receive deadline branch
+        if: github.ref == 'refs/heads/refactor/shared-queue-deadline'
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/queue-composer.json"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/componenta/queue/$QUEUE_SOURCE_SHA/composer.json" \
+            --output "$manifest"
+          repository="$(php -r '
+              $package = json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR);
+              $sha = getenv("QUEUE_SOURCE_SHA");
+              $package["version"] = "1.0.0";
+              $package["dist"] = [
+                  "type" => "zip",
+                  "url" => "https://api.github.com/repos/componenta/queue/zipball/" . $sha,
+                  "reference" => $sha,
+              ];
+              echo json_encode(["type" => "package", "package" => $package], JSON_THROW_ON_ERROR);
+          ' "$manifest")"
+          composer config repositories.queue-deadline-commit --json "$repository"
       - if: matrix.dependencies == 'lowest'
         run: composer update --no-interaction --prefer-dist --no-progress --prefer-lowest --prefer-stable
       - if: matrix.dependencies == 'latest'
         run: composer update --no-interaction --prefer-dist --no-progress
+      - name: Verify the installed Queue commit
+        if: github.ref == 'refs/heads/refactor/shared-queue-deadline'
+        shell: bash
+        run: |
+          php -r '
+              require "vendor/autoload.php";
+              $lock = json_decode(file_get_contents("composer.lock"), true, flags: JSON_THROW_ON_ERROR);
+              $packages = array_column($lock["packages"], null, "name");
+              $dist = $packages["componenta/queue"]["dist"] ?? [];
+              $sha = getenv("QUEUE_SOURCE_SHA");
+              if (($dist["type"] ?? null) !== "zip" || ($dist["reference"] ?? null) !== $sha
+                  || ($dist["url"] ?? null) !== "https://api.github.com/repos/componenta/queue/zipball/" . $sha
+                  || Composer\InstalledVersions::getReference("componenta/queue") !== $sha) {
+                  throw new RuntimeException("Expected the pinned Queue ZIP in the lock and installed packages.");
+              }
+              echo "Verified componenta/queue ", $sha, PHP_EOL;
+          '
       - run: composer show componenta/queue
       - run: composer audit --locked
       - run: composer check-platform-reqs
