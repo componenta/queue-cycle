@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Componenta\Queue\Cycle\Internal;
 
+use Componenta\Clock\Deadline;
+use Componenta\Clock\MonotonicClock;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\Queue\Cycle\QueueConfig;
 use Componenta\Queue\DeliveryInterface;
 use Componenta\Queue\Exception\DeliveryStateException;
@@ -16,8 +19,7 @@ final class Receiver implements ReceiverInterface
 {
     private bool $closed = false;
     private ?Delivery $outstanding = null;
-    /** @var \Closure(): int */
-    private readonly \Closure $clock;
+    private readonly MonotonicClockInterface $clock;
     /** @var \Closure(int): void */
     private readonly \Closure $sleep;
 
@@ -27,7 +29,19 @@ final class Receiver implements ReceiverInterface
      */
     public function __construct(private readonly Store $store, ?\Closure $clock = null, ?\Closure $sleep = null)
     {
-        $this->clock = $clock ?? self::nativeNanoseconds(...);
+        $this->clock = $clock === null
+            ? new MonotonicClock()
+            : new class ($clock) implements MonotonicClockInterface {
+                /** @param \Closure(): int $clock */
+                public function __construct(private readonly \Closure $clock)
+                {
+                }
+
+                public function nowNanoseconds(): int
+                {
+                    return ($this->clock)();
+                }
+            };
         $this->sleep = $sleep ?? usleep(...);
     }
 
@@ -40,8 +54,9 @@ final class Receiver implements ReceiverInterface
             throw new DeliveryStateException('Settle the outstanding delivery before receiving another.');
         }
         QueueConfig::duration($waitMilliseconds);
-        $budget = $waitMilliseconds * 1_000_000;
-        $start = $budget === 0 ? 0 : $this->nanoseconds();
+        $deadline = $waitMilliseconds === 0
+            ? null
+            : Deadline::after($waitMilliseconds * 1_000_000, $this->clock);
         do {
             try {
                 $row = $this->store->reserve();
@@ -62,46 +77,19 @@ final class Receiver implements ReceiverInterface
                     throw $error;
                 }
             }
-            if ($budget === 0) {
+            if ($deadline === null) {
                 return null;
             }
-            $remaining = $budget - $this->elapsed($start);
+            $remaining = (int) $deadline->remainingNanoseconds();
             if ($remaining <= 0) {
                 return null;
             }
             ($this->sleep)(max(1, min(1_000_000, $this->store->config->pollIntervalMilliseconds * 1000, intdiv($remaining, 1000))));
             // A wait may return late or be interrupted. Never start another
             // database poll once the caller's polling budget is exhausted.
-        } while ($this->elapsed($start) < $budget);
+        } while (!$deadline->isExpired());
 
         return null;
-    }
-
-    private function nanoseconds(): int
-    {
-        $now = ($this->clock)();
-        if ($now < 0) {
-            throw new \RuntimeException('The receiver requires a non-negative monotonic reading.');
-        }
-        return $now;
-    }
-
-    private function elapsed(int $start): int
-    {
-        $now = $this->nanoseconds();
-        if ($now < $start) {
-            throw new \RuntimeException('The receiver clock moved backwards.');
-        }
-        return $now - $start;
-    }
-
-    private static function nativeNanoseconds(): int
-    {
-        $now = hrtime(true);
-        if (!is_int($now)) {
-            throw new \RuntimeException('The receiver requires a 64-bit monotonic clock.');
-        }
-        return $now;
     }
 
     public function close(): void
