@@ -8,8 +8,9 @@ permissions:
   contents: read
 
 env:
-  QUEUE_SOURCE_SHA: 'c3ea98487c3d9926b79d6e1405db8f97d87d00c7'
-  REDIS_SOURCE_SHA: '577091c30c50b5a1132c646fa4b2a2818e5d78e7'
+  QUEUE_SOURCE_SHA: '40e621df44ffdb8bb202110bb0efb5f58ecb59d7'
+  REDIS_SOURCE_SHA: '4f0c9395fda6cee4350c021c65e17c5da55488e4'
+  CLOCK_SOURCE_SHA: '3b63b6d42a45aa52a04fff03489eccb28fbdbea8'
 
 jobs:
   postgres:
@@ -73,13 +74,23 @@ jobs:
           ref: ${{ env.REDIS_SOURCE_SHA }}
           path: .integration-redis
           persist-credentials: false
+      - name: Check out the shared Clock
+        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
+        uses: actions/checkout@v4
+        with:
+          repository: componenta/clock
+          ref: ${{ env.CLOCK_SOURCE_SHA }}
+          path: .integration-clock
+          persist-credentials: false
       - name: Pin Queue with the shared Redis transport and Clock deadline
         if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
         shell: bash
         run: |
           set -euo pipefail
           test "$(git -C .integration-redis rev-parse HEAD)" = "$REDIS_SOURCE_SHA"
+          test "$(git -C .integration-clock rev-parse HEAD)" = "$CLOCK_SOURCE_SHA"
           composer config --json repositories.unified-redis '{"type":"path","url":".integration-redis","options":{"symlink":false,"versions":{"componenta/redis":"1.0.0"}}}'
+          composer config --json repositories.unified-clock '{"type":"path","url":".integration-clock","options":{"symlink":false,"versions":{"componenta/clock":"2.1.0"}}}'
           manifest="$RUNNER_TEMP/queue-composer.json"
           curl --fail --silent --show-error --location --retry 3 \
             "https://raw.githubusercontent.com/componenta/queue/$QUEUE_SOURCE_SHA/composer.json" \
@@ -105,6 +116,7 @@ jobs:
         shell: bash
         run: |
           diff -qr .integration-redis/src vendor/componenta/redis/src
+          diff -qr .integration-clock/src vendor/componenta/clock/src
           php -r '
               require "vendor/autoload.php";
               $lock = json_decode(file_get_contents("composer.lock"), true, flags: JSON_THROW_ON_ERROR);

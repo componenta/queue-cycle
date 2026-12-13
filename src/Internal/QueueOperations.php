@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Componenta\Queue\Cycle\Internal;
 
+use Componenta\Clock\MonotonicClock;
+use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Clock\NativeSleeper;
+use Componenta\Clock\SleeperInterface;
 use Componenta\Queue\Cycle\CleanupResult;
 use Componenta\Queue\Cycle\QueueConfig;
 use Componenta\Queue\Cycle\TransactionalPublisher;
@@ -29,9 +33,11 @@ trait QueueOperations
         return new Publisher($this->store, $this->codec);
     }
 
-    public function receiver(): ReceiverInterface
-    {
-        return new Receiver($this->store);
+    public function receiver(
+        MonotonicClockInterface $clock = new MonotonicClock(),
+        SleeperInterface $sleeper = new NativeSleeper(),
+    ): ReceiverInterface {
+        return new Receiver($this->store, $clock, $sleeper);
     }
 
     public function failures(): FailedMessageStoreInterface

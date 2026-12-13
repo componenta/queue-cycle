@@ -8,15 +8,16 @@ acknowledgment, failure capture and redrive use short transactions on the
 
 [Русский обзор](README.ru.md)
 
-The adapter has its own Composer manifest and test suite. Its only Componenta
-runtime dependency is [componenta/queue](https://github.com/componenta/queue).
+The adapter uses [componenta/queue](https://github.com/componenta/queue) for
+queue contracts and [componenta/clock](https://github.com/componenta/clock)
+for local polling deadlines and pauses.
 The [normative storage profile](https://github.com/componenta/queue/blob/main/docs/cycle-profile.md)
 defines ownership, durability and recovery semantics.
 
 ## PostgreSQL requirements
 
 - PHP **8.5.13+ within 8.x**, on a **64-bit** platform, with `pdo_pgsql`.
-- `cycle/database:^2.24` and `componenta/queue:^1.0`.
+- `cycle/database:^2.24`, `componenta/queue:^1.0` and `componenta/clock:^2.1`.
 - PostgreSQL **16+**, server and client encoding `UTF8`, block size at least
   8192 bytes, and a dedicated queue schema created by the application operator.
 - A writable, correctly configured Cycle PostgreSQL driver. Keep reconnect
@@ -97,6 +98,17 @@ $publisher = $queue->publisher();
 $receiver = $queue->receiver();
 $failures = $queue->failures();
 ```
+
+All three adapters accept `$queue->receiver(clock: $clock, sleeper: $sleeper)`.
+Both parameters are optional. They default to `MonotonicClock` and `NativeSleeper`
+from `Componenta\Clock`. For deterministic tests, pass a `ManualMonotonicClock`
+and a `ManualSleeper` sharing that clock. Database time still governs message
+availability and lease expiry.
+
+`receive(0)` polls once without reading the local clock or sleeping. A positive
+wait limits each pause to the polling interval, one second and the remaining
+time rounded down to whole microseconds, with a minimum of one microsecond.
+After waking, the receiver checks the deadline before starting another poll.
 
 Every configuration choice above is an application decision, not an implicit
 retention or delivery limit. The public duration range is `0` through

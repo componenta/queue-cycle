@@ -2,10 +2,11 @@
 
 declare(strict_types=1);
 
+use Componenta\Clock\ManualMonotonicClock;
+use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Clock\SleeperInterface;
 use Componenta\Queue\Cycle\QueueConfig;
 use Componenta\Queue\Cycle\Internal\Connection;
-use Componenta\Queue\Cycle\Internal\Receiver;
-use Componenta\Queue\Cycle\Internal\Store;
 use Componenta\Queue\Cycle\Schema;
 use Componenta\Queue\Cycle\Tests\Fixture;
 use Componenta\Queue\Exception\InvalidMessageException;
@@ -180,22 +181,18 @@ it('binds cursors to one installation and preserves them across ordinary new con
 });
 
 it('does not begin a new database poll after the receive wait deadline', function (int $wakeNanoseconds, bool $acquired): void {
-    $queue = $this->fixture->queue();
-    $config = new QueueConfig('jobs', 5_000, 3, 60_000, 60_000, 2_000, 10, 3);
-    $store = new Store(new Connection($this->fixture->database, $config->ioTimeoutMilliseconds), $config);
-    $now = 0;
+    $queue = $this->fixture->queue(['pollIntervalMilliseconds' => 3]);
+    $clock = new ManualMonotonicClock();
     $sleeps = [];
-    $receiver = new Receiver(
-        $store,
-        static function () use (&$now): int {
-            return $now;
-        },
-        function (int $microseconds) use ($queue, &$now, &$sleeps, $wakeNanoseconds): void {
+    $sleeper = $this->createStub(SleeperInterface::class);
+    $sleeper->method('sleepMicroseconds')->willReturnCallback(
+        function (int $microseconds) use ($queue, $clock, &$sleeps, $wakeNanoseconds): void {
             $sleeps[] = $microseconds;
-            $now = $wakeNanoseconds;
+            $clock->advance($wakeNanoseconds);
             $queue->publisher()->publish($this->fixture->message());
         },
     );
+    $receiver = $queue->receiver(clock: $clock, sleeper: $sleeper);
 
     $delivery = $receiver->receive(10);
     expect($sleeps)->toBe([3_000]);
@@ -209,35 +206,44 @@ it('does not begin a new database poll after the receive wait deadline', functio
     expect($delivery->metadata()->deliveryCount)->toBe(1);
     $delivery->acknowledge();
     expect($receiver->receive())->toBeNull();
-})->with([[3_000_000, true], [10_000_000, false], [20_000_000, false]]);
+})->with([
+    'interrupted pause' => [1_000_000, true],
+    'regular pause' => [3_000_000, true],
+    'exact deadline' => [10_000_000, false],
+    'late wake-up' => [20_000_000, false],
+]);
 
 it('bounds SQL receiver pauses by the remaining wait and sleep limits', function (
     int $waitMilliseconds,
     int $elapsedNanoseconds,
     int $pollMilliseconds,
-    int $expectedSleepMicroseconds,
+    array $expectedSleeps,
 ): void {
-    $config = new QueueConfig('jobs', 5_000, 3, 60_000, 60_000, 2_000, 10, $pollMilliseconds);
-    $store = new Store(new Connection($this->fixture->database, $config->ioTimeoutMilliseconds), $config);
+    $queue = $this->fixture->queue(['pollIntervalMilliseconds' => $pollMilliseconds]);
     $now = 0;
-    $sleeps = [];
-    $receiver = new Receiver(
-        $store,
+    $clock = $this->createStub(MonotonicClockInterface::class);
+    $clock->method('nowNanoseconds')->willReturnCallback(
         static function () use (&$now, $elapsedNanoseconds): int {
             $sample = $now;
             $now = max($now, $elapsedNanoseconds);
             return $sample;
         },
+    );
+    $sleeps = [];
+    $sleeper = $this->createStub(SleeperInterface::class);
+    $sleeper->method('sleepMicroseconds')->willReturnCallback(
         static function (int $microseconds) use (&$now, &$sleeps, $waitMilliseconds): void {
             $sleeps[] = $microseconds;
             $now = $waitMilliseconds * 1_000_000;
         },
     );
+    $receiver = $queue->receiver(clock: $clock, sleeper: $sleeper);
 
     expect($receiver->receive($waitMilliseconds))->toBeNull()
-        ->and($sleeps)->toBe([$expectedSleepMicroseconds]);
+        ->and($sleeps)->toBe($expectedSleeps);
 })->with([
-    'remaining nanoseconds round down' => [2, 999_001, 10, 1_000],
-    'a positive sub-microsecond remainder waits at least once' => [1, 999_999, 10, 1],
-    'a single pause never exceeds a second' => [2_000, 0, 1_800, 1_000_000],
+    'remaining nanoseconds round down' => [2, 999_001, 10, [1_000]],
+    'a positive sub-microsecond remainder waits at least once' => [1, 999_999, 10, [1]],
+    'a single pause never exceeds a second' => [2_000, 0, 1_800, [1_000_000]],
+    'database poll consumes the remaining wait' => [1, 1_000_000, 10, []],
 ]);

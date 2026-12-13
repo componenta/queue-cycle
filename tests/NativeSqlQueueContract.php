@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Componenta\Queue\Cycle\Tests;
 
+use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Clock\SleeperInterface;
 use Componenta\Queue\Codec\JsonMessageCodec;
 use Componenta\Queue\Cycle\MySqlQueue;
 use Componenta\Queue\Cycle\QueueConfig;
@@ -35,6 +37,25 @@ abstract class NativeSqlQueueContract extends TestCase
         $queue = $this->newQueue($this->config($name), $codec);
 
         return new QueueHarness($queue->publisher(), $queue->receiver(...), $queue->failures(), $codec);
+    }
+
+    public function testZeroWaitPollsWithoutReadingTheClockOrSleeping(): void
+    {
+        $queue = $this->newQueue($this->config('nonblocking'), $this->wire());
+        $clock = $this->createMock(MonotonicClockInterface::class);
+        $clock->expects(self::never())->method('nowNanoseconds');
+        $sleeper = $this->createMock(SleeperInterface::class);
+        $sleeper->expects(self::never())->method('sleepMicroseconds');
+        $receiver = $queue->receiver(clock: $clock, sleeper: $sleeper);
+
+        self::assertNull($receiver->receive(0));
+        $message = new Message('available', new MessageType('test.poll', 1), 'ready');
+        $queue->publisher()->publish($message);
+        $delivery = $receiver->receive(0);
+        self::assertNotNull($delivery);
+        self::assertEquals($message, $this->wire()->decode($delivery->raw()));
+        $delivery->acknowledge();
+        $receiver->close();
     }
 
     public function testStagedPublicationFollowsTheBusinessTransaction(): void

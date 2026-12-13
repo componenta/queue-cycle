@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Componenta\Queue\Cycle\Internal;
 
 use Componenta\Clock\Deadline;
-use Componenta\Clock\MonotonicClock;
 use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Clock\SleeperInterface;
 use Componenta\Queue\Cycle\QueueConfig;
 use Componenta\Queue\DeliveryInterface;
 use Componenta\Queue\Exception\DeliveryStateException;
@@ -19,30 +19,12 @@ final class Receiver implements ReceiverInterface
 {
     private bool $closed = false;
     private ?Delivery $outstanding = null;
-    private readonly MonotonicClockInterface $clock;
-    /** @var \Closure(int): void */
-    private readonly \Closure $sleep;
 
-    /**
-     * @param (\Closure(): int)|null $clock Monotonic nanosecond source.
-     * @param (\Closure(int): void)|null $sleep Interruptible microsecond wait.
-     */
-    public function __construct(private readonly Store $store, ?\Closure $clock = null, ?\Closure $sleep = null)
-    {
-        $this->clock = $clock === null
-            ? new MonotonicClock()
-            : new class ($clock) implements MonotonicClockInterface {
-                /** @param \Closure(): int $clock */
-                public function __construct(private readonly \Closure $clock)
-                {
-                }
-
-                public function nowNanoseconds(): int
-                {
-                    return ($this->clock)();
-                }
-            };
-        $this->sleep = $sleep ?? usleep(...);
+    public function __construct(
+        private readonly Store $store,
+        private readonly MonotonicClockInterface $clock,
+        private readonly SleeperInterface $sleeper,
+    ) {
     }
 
     public function receive(int $waitMilliseconds = 0): ?DeliveryInterface
@@ -84,7 +66,8 @@ final class Receiver implements ReceiverInterface
             if ($remaining <= 0) {
                 return null;
             }
-            ($this->sleep)(max(1, min(1_000_000, $this->store->config->pollIntervalMilliseconds * 1000, intdiv($remaining, 1000))));
+            $pause = min(1_000_000, $this->store->config->pollIntervalMilliseconds * 1_000, intdiv($remaining, 1_000));
+            $this->sleeper->sleepMicroseconds(max(1, $pause));
             // A wait may return late or be interrupted. Never start another
             // database poll once the caller's polling budget is exhausted.
         } while (!$deadline->isExpired());
