@@ -67,7 +67,7 @@ jobs:
           tools: composer:v2
       - run: composer validate --strict
       - name: Check out the shared Redis transport
-        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
+        if: github.ref == 'refs/heads/dev' || github.head_ref == 'dev'
         uses: actions/checkout@v4
         with:
           repository: componenta/redis
@@ -75,7 +75,7 @@ jobs:
           path: .integration-redis
           persist-credentials: false
       - name: Check out the shared Clock
-        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
+        if: github.ref == 'refs/heads/dev' || github.head_ref == 'dev'
         uses: actions/checkout@v4
         with:
           repository: componenta/clock
@@ -83,7 +83,7 @@ jobs:
           path: .integration-clock
           persist-credentials: false
       - name: Pin Queue with the shared Redis transport and Clock deadline
-        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
+        if: github.ref == 'refs/heads/dev' || github.head_ref == 'dev'
         shell: bash
         run: |
           set -euo pipefail
@@ -112,7 +112,7 @@ jobs:
       - if: matrix.dependencies == 'latest'
         run: composer update --no-interaction --prefer-dist --no-progress
       - name: Verify the installed Queue commit
-        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212'
+        if: github.ref == 'refs/heads/dev' || github.head_ref == 'dev'
         shell: bash
         run: |
           diff -qr .integration-redis/src vendor/componenta/redis/src
