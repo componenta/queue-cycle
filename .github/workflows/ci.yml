@@ -8,9 +8,9 @@ permissions:
   contents: read
 
 env:
-  QUEUE_SOURCE_SHA: '40e621df44ffdb8bb202110bb0efb5f58ecb59d7'
-  REDIS_SOURCE_SHA: '4f0c9395fda6cee4350c021c65e17c5da55488e4'
-  CLOCK_SOURCE_SHA: '3b63b6d42a45aa52a04fff03489eccb28fbdbea8'
+  QUEUE_SOURCE_SHA: '215c852c4bb5af631419f2f0995ef175a0ca49b1'
+  REDIS_SOURCE_SHA: '54d4bc2b6a64140afaec04ff4ed1cb890c1948e5'
+  CLOCK_SOURCE_SHA: '7bd5d0fc8ff9aaebd802f84a6ca190d9a65f10f9'
 
 jobs:
   postgres:

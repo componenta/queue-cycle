@@ -17,7 +17,7 @@ defines ownership, durability and recovery semantics.
 ## PostgreSQL requirements
 
 - PHP **8.5.13+ within 8.x**, on a **64-bit** platform, with `pdo_pgsql`.
-- `cycle/database:^2.24`, `componenta/queue:^1.0` and `componenta/clock:^2.1`.
+- `cycle/database:^2.24`, `componenta/queue:^1.1` and `componenta/clock:^2.1`.
 - PostgreSQL **16+**, server and client encoding `UTF8`, block size at least
   8192 bytes, and a dedicated queue schema created by the application operator.
 - A writable, correctly configured Cycle PostgreSQL driver. Keep reconnect
@@ -265,7 +265,9 @@ For an expiring terminal ledger, unexpired resolved history is detached before
 deleting the ledger; retained old failure IDs never rebind to a later publication.
 A small budget can detach history in one call and delete the ledger in a later
 call. Unresolved failed records are preserved. Schedule cleanup explicitly and
-call it repeatedly when a backlog exists; competing locks can defer work.
+call it repeatedly when a backlog exists. Retention deadlines use UTC regardless
+of the PHP time zone. On MySQL and PostgreSQL, cleanup skips a locked history
+row and keeps its ledger until a subsequent call can process that history.
 
 ## Business transactions and the staging extension
 
@@ -325,7 +327,7 @@ php tools/development.php ../componenta-queue
 COMPOSER=composer.dev.json composer update
 ```
 
-This keeps production `componenta/queue:^1.0` intact and permits only its actual
+This keeps production `componenta/queue:^1.1` intact and permits only its actual
 1.0 development line in the local fixture. CI resolves the published Queue
 and Backoff tags from GitHub for PostgreSQL 16 through 19. PostgreSQL 16
 also runs against the lowest allowed dependencies.

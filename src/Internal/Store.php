@@ -337,7 +337,7 @@ final readonly class Store
                     }
                     --$remaining;
                 }
-                if ($terminalDue && $remaining > 0 && $this->connection->row("SELECT 1 FROM $failures WHERE ledger_id = :id LIMIT 1", ['id' => $ledger->string('row_id')]) === null) {
+                if ($terminalDue && $remaining > 0 && $this->connection->row("SELECT failure_id FROM $failures WHERE ledger_id = :id LIMIT 1", ['id' => $ledger->string('row_id')]) === null) {
                     $this->connection->executeOne("DELETE FROM $table WHERE row_id = :id", ['id' => $ledger->string('row_id')]);
                     ++$deleted;
                     --$remaining;

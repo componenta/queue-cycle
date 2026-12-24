@@ -18,9 +18,11 @@ use Componenta\Queue\Message;
 use Componenta\Queue\MessageCodecInterface;
 use Componenta\Queue\MessageLimits;
 use Componenta\Queue\MessageType;
+use Componenta\Queue\ReceiverInterface;
 use Componenta\Queue\Tests\Support\PortableQueueContract;
 use Componenta\Queue\Tests\Support\QueueHarness;
 use Cycle\Database\DatabaseInterface;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 abstract class NativeSqlQueueContract extends TestCase
@@ -137,7 +139,48 @@ abstract class NativeSqlQueueContract extends TestCase
         $receiver->close();
     }
 
-    private function wire(): JsonMessageCodec
+    #[TestWith(['Asia/Tokyo'])]
+    #[TestWith(['America/New_York'])]
+    public function testCleanupRespectsUtcRetentionAcrossTimeZones(string $timezone): void
+    {
+        $previous = date_default_timezone_get();
+        date_default_timezone_set($timezone);
+        try {
+            [$queue, $id, $receiver, $message] = $this->discardedHistory('retention', 'same-id');
+
+            $result = $queue->cleanup(10);
+            self::assertSame(0, $result->failuresDeleted);
+            self::assertSame(1, $result->messagesDeleted);
+            self::assertSame(1, $result->historiesDetached);
+            self::assertNotNull($queue->failures()->find($id));
+            $queue->publisher()->publish($message);
+            $again = $receiver->receive();
+            self::assertNotNull($again);
+            self::assertEquals($message, $this->wire()->decode($again->raw()));
+            $again->acknowledge();
+            $receiver->close();
+        } finally {
+            date_default_timezone_set($previous);
+        }
+    }
+
+    /** @return array{MySqlQueue|SqliteQueue, string, ReceiverInterface, Message} */
+    protected function discardedHistory(string $name, string $messageId): array
+    {
+        $queue = $this->newQueue(new QueueConfig($name, 10_000, 10, 0, 3_600_000, 2_000, 10, 10), $this->wire());
+        $message = new Message($messageId, new MessageType('test.cleanup', 1), 'recoverable');
+        $queue->publisher()->publish($message);
+        $receiver = $queue->receiver();
+        $delivery = $receiver->receive();
+        self::assertNotNull($delivery);
+        $delivery->fail(new FailureDetails(FailureReason::Handler));
+        $failures = $queue->failures();
+        $id = $failures->page(new FailureQuery(1))->items[0]->failureId;
+        $failures->discard($id);
+        return [$queue, $id, $receiver, $message];
+    }
+
+    protected function wire(): JsonMessageCodec
     {
         return new JsonMessageCodec(new MessageLimits(4096, 16384, 2048, 8));
     }

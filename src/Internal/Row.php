@@ -77,13 +77,18 @@ final readonly class Row
 
     public function instant(string $column): DateTimeImmutable
     {
-        return new DateTimeImmutable($this->string($column), new DateTimeZone('UTC'));
+        return self::parseInstant($this->string($column));
     }
 
     public function nullableInstant(string $column): ?DateTimeImmutable
     {
         $value = $this->nullableString($column);
-        return $value === null ? null : new DateTimeImmutable($value);
+        return $value === null ? null : self::parseInstant($value);
+    }
+
+    private static function parseInstant(string $value): DateTimeImmutable
+    {
+        return new DateTimeImmutable($value, new DateTimeZone('UTC'));
     }
 
     private function value(string $column): mixed

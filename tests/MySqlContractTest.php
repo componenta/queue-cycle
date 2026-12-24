@@ -82,6 +82,34 @@ final class MySqlContractTest extends NativeSqlQueueContract
         }
     }
 
+    public function testCleanupSkipsLockedFailureHistoryUntilReleased(): void
+    {
+        [$queue, $id, $receiver] = $this->discardedHistory('locked', 'locked-once');
+        $receiver->close();
+
+        self::assertNotNull($this->schema);
+        $other = $this->connect($this->schema);
+        $other->begin();
+        try {
+            $lock = $other->query('SELECT failure_id FROM queue_failures WHERE failure_id = :id FOR UPDATE', ['id' => $id]);
+            self::assertSame($id, $lock->fetch()['failure_id']);
+            $lock->close();
+
+            $blocked = $queue->cleanup(10);
+            self::assertSame(0, $blocked->messagesDeleted);
+            self::assertSame(0, $blocked->historiesDetached);
+            self::assertSame(0, $blocked->failuresDeleted);
+        } finally {
+            $other->rollback();
+        }
+
+        $released = $queue->cleanup(10);
+        self::assertSame(1, $released->messagesDeleted);
+        self::assertSame(1, $released->historiesDetached);
+        self::assertSame(0, $released->failuresDeleted);
+        self::assertNotNull($queue->failures()->find($id));
+    }
+
     private function connect(string $schema): Database
     {
         $driver = MySQLDriver::create(new MySQLDriverConfig(

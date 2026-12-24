@@ -13,14 +13,14 @@ if (($coreManifest['name'] ?? null) !== 'componenta/queue') {
     throw new RuntimeException('The checkout must contain componenta/queue.');
 }
 $manifest = json_decode(file_get_contents($root . '/composer.json'), true, 512, JSON_THROW_ON_ERROR);
-$manifest['require']['componenta/queue'] = '^1.0@dev';
+$manifest['require']['componenta/queue'] .= '@dev';
 $manifest['repositories'] = [[
     'type' => 'path',
     'url' => $core,
-    'options' => ['symlink' => true, 'versions' => ['componenta/queue' => '1.0.x-dev']],
+    'options' => ['symlink' => true, 'versions' => ['componenta/queue' => $coreManifest['extra']['branch-alias']['dev-dev']]],
 ]];
 if (isset($coreManifest['require']['componenta/backoff'])) {
     $manifest['repositories'][] = ['type' => 'git', 'url' => 'https://github.com/componenta/backoff.git', 'only' => ['componenta/backoff']];
 }
 file_put_contents($root . '/composer.dev.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
-fwrite(STDOUT, "Generated composer.dev.json for the 1.0 development line.\n");
+fwrite(STDOUT, "Generated composer.dev.json for the selected Queue checkout.\n");

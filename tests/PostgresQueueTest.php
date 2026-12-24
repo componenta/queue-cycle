@@ -126,7 +126,12 @@ it('treats byte sequences that PostgreSQL text cannot represent as absent opaque
         ->and($store->find($id)->summary->status)->toBe(FailureStatus::Pending);
     $store->redrive($id);
     $queue->receiver()->receive()->acknowledge();
-})->with(["\xff", "\xc0\xaf", "\xed\xa0\x80", "\0\xff"]);
+})->with([
+    'invalid leading byte' => "\xff",
+    'overlong sequence' => "\xc0\xaf",
+    'encoded surrogate' => "\xed\xa0\x80",
+    'NUL and invalid byte' => "\0\xff",
+]);
 
 it('supports the largest positive failure page limit without integer overflow', function (): void {
     $queue = $this->fixture->queue();

@@ -8,7 +8,7 @@
         "php-64bit": "^8.5.13",
         "ext-pdo": "*",
         "componenta/clock": "^2.1",
-        "componenta/queue": "^1.0",
+        "componenta/queue": "^1.1",
         "cycle/database": "^2.24"
     },
     "suggest": {
@@ -19,7 +19,7 @@
     "require-dev": {
         "ext-pdo_sqlite": "*",
         "friendsofphp/php-cs-fixer": "^3.95",
-        "pestphp/pest": "^4.7",
+        "pestphp/pest": "^4.7 || ^5.5",
         "phpstan/phpstan": "^2.3"
     },
     "autoload": {
@@ -52,7 +52,8 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "1.0.x-dev"
+            "dev-main": "1.1.x-dev",
+            "dev-dev": "1.1.x-dev"
         }
     }
 }

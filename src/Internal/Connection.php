@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\Queue\Cycle\Internal;
 
+use Componenta\Clock\UtcDateTimeCodec;
 use Componenta\Queue\Exception\DeliveryLostException;
 use Componenta\Queue\Exception\FailureNotFoundException;
 use Componenta\Queue\Exception\FailureStateConflictException;
@@ -302,7 +303,7 @@ final class Connection
     {
         return $this->dialect === Dialect::Postgres
             ? $instant->format('Y-m-d H:i:s.uP')
-            : $instant->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
+            : UtcDateTimeCodec::format($instant);
     }
 
     private function transactionLevelBeforeOperation(): int
