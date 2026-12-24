@@ -398,13 +398,17 @@ final class Connection
         }
     }
 
+    private static function supportsMySqlVersion(string $version): bool
+    {
+        return str_starts_with($version, '8.') && version_compare($version, '8.0.16', '>=');
+    }
+
     private function validateMySql(bool $installing): void
     {
         $row = $this->row('SELECT VERSION() AS version, DATABASE() AS schema_name, @@SESSION.sql_mode AS sql_mode,
             @@SESSION.character_set_client AS client_charset, @@SESSION.character_set_connection AS connection_charset,
             @@SESSION.foreign_key_checks AS foreign_keys');
-        $version = $row?->string('version');
-        if ($row === null || $version === null || !str_starts_with($version, '8.') || version_compare($version, '8.0.16', '<')
+        if ($row === null || !self::supportsMySqlVersion($row->string('version'))
             || $row->nullableString('schema_name') === null || $row->integer('foreign_keys') !== 1
             || $row->string('client_charset') !== 'utf8mb4' || $row->string('connection_charset') !== 'utf8mb4'
             || array_intersect(['STRICT_TRANS_TABLES', 'STRICT_ALL_TABLES'], explode(',', $row->string('sql_mode'))) === []) {
