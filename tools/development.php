@@ -12,12 +12,16 @@ $coreManifest = json_decode(file_get_contents($core . '/composer.json'), true, 5
 if (($coreManifest['name'] ?? null) !== 'componenta/queue') {
     throw new RuntimeException('The checkout must contain componenta/queue.');
 }
+$version = $coreManifest['extra']['branch-alias']['dev-dev'] ?? null;
+if (!is_string($version) || $version === '') {
+    throw new RuntimeException('The Queue checkout must declare its dev-dev branch alias.');
+}
 $manifest = json_decode(file_get_contents($root . '/composer.json'), true, 512, JSON_THROW_ON_ERROR);
 $manifest['require']['componenta/queue'] .= '@dev';
 $manifest['repositories'] = [[
     'type' => 'path',
     'url' => $core,
-    'options' => ['symlink' => true, 'versions' => ['componenta/queue' => $coreManifest['extra']['branch-alias']['dev-dev']]],
+    'options' => ['symlink' => true, 'versions' => ['componenta/queue' => $version]],
 ]];
 if (isset($coreManifest['require']['componenta/backoff'])) {
     $manifest['repositories'][] = ['type' => 'git', 'url' => 'https://github.com/componenta/backoff.git', 'only' => ['componenta/backoff']];
