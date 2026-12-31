@@ -170,3 +170,24 @@ it('rolls back a new generation when resolving its failure record fails', functi
     $queue->failures()->redrive($id);
     expect($queue->receiver()->receive()->metadata()->deliveryCount)->toBe(1);
 });
+
+it('preserves caller transaction ownership when staging fails or conflicts', function (): void {
+    $writer = $this->fixture->database->getDriver(DatabaseInterface::WRITE);
+    $queue = $this->fixture->queue();
+    $publisher = $queue->transactionalPublisher();
+
+    expect(fn () => $publisher->stage($this->fixture->message()))
+        ->toThrow(TransportException::class, 'requires an active application transaction')
+        ->and($writer->getTransactionLevel())->toBe(0);
+
+    $writer->beginTransaction();
+    try {
+        $publisher->stage($this->fixture->message());
+        expect(fn () => $publisher->stage($this->fixture->message(body: 'different')))
+            ->toThrow(\Componenta\Queue\Exception\MessageConflictException::class)
+            ->and($writer->getTransactionLevel())->toBe(1);
+    } finally {
+        $writer->rollbackTransaction();
+    }
+    expect($queue->receiver()->receive())->toBeNull();
+});

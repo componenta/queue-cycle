@@ -204,3 +204,57 @@ it('drains mixed ready and expired work through independent concurrent consumers
         }
     }
 });
+
+it('continues a failure cursor across independent workers in both directions', function (): void {
+    $queue = $this->fixture->queue();
+    foreach (['first', 'second', 'third'] as $id) {
+        $queue->publisher()->publish($this->fixture->message($id));
+        $queue->receiver()->receive()->fail(new FailureDetails(FailureReason::Handler));
+    }
+
+    $peer = new Process($this->fixture);
+    $first = $peer->request(['op' => 'page']);
+    expect($first['id'])->toBe('first')->and($first['next'])->toBeString();
+
+    $second = $queue->failures()->page(new FailureQuery(1, $first['next']));
+    expect($second->items)->toHaveCount(1)
+        ->and($second->items[0]->messageId)->toBe('second')
+        ->and($second->nextCursor)->toBeString();
+
+    $last = $peer->request(['op' => 'page', 'cursor' => $second->nextCursor]);
+    expect($last)->toBe(['id' => 'third', 'next' => null]);
+});
+
+it('leaves locked cleanup candidates for the next pass', function (bool $detached): void {
+    $queue = $this->fixture->queue(['dedupRetentionMilliseconds' => 0]);
+    $queue->publisher()->publish($this->fixture->message());
+    $delivery = $queue->receiver()->receive();
+    if ($detached) {
+        $delivery->fail(new FailureDetails(FailureReason::Handler));
+        $id = $queue->failures()->page(new FailureQuery(1))->items[0]->failureId;
+        $queue->failures()->discard($id);
+        expect($queue->cleanup(2)->historiesDetached)->toBe(1);
+        $table = $this->fixture->table('queue_failures');
+        $this->fixture->execute("UPDATE $table SET retained_until = clock_timestamp()");
+    } else {
+        $delivery->acknowledge();
+        $table = $this->fixture->table();
+    }
+
+    $other = $this->fixture->queue(['ioTimeoutMilliseconds' => 500], database: $this->fixture->newDatabase());
+    $writer = $this->fixture->database->getDriver(DatabaseInterface::WRITE);
+    $writer->beginTransaction();
+    try {
+        $this->fixture->row("SELECT 1 FROM $table FOR UPDATE");
+        $blocked = $other->cleanup(1);
+        expect($blocked->messagesDeleted)->toBe(0)
+            ->and($blocked->failuresDeleted)->toBe(0)
+            ->and($blocked->historiesDetached)->toBe(0);
+    } finally {
+        $writer->rollbackTransaction();
+    }
+
+    $next = $other->cleanup(1);
+    expect($next->messagesDeleted)->toBe($detached ? 0 : 1)
+        ->and($next->failuresDeleted)->toBe($detached ? 1 : 0);
+})->with(['terminal publication' => false, 'detached history' => true]);

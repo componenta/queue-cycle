@@ -6,6 +6,7 @@ use Componenta\Queue\Codec\JsonMessageCodec;
 use Componenta\Queue\Cycle\PostgresQueue;
 use Componenta\Queue\Cycle\QueueConfig;
 use Componenta\Queue\FailureDetails;
+use Componenta\Queue\FailureQuery;
 use Componenta\Queue\FailureReason;
 use Componenta\Queue\Headers;
 use Componenta\Queue\Message;
@@ -101,6 +102,10 @@ while (($line = fgets(STDIN)) !== false) {
                 break;
             case 'discard': $queue->failures()->discard($command['id']);
                 $write(['ok' => true]);
+                break;
+            case 'page':
+                $page = $queue->failures()->page(new FailureQuery(1, $command['cursor'] ?? null));
+                $write(['id' => $page->items[0]->messageId ?? null, 'next' => $page->nextCursor]);
                 break;
             case 'cleanup':
                 $result = $queue->cleanup($command['limit'] ?? 10);

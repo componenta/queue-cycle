@@ -21,6 +21,9 @@ use DateTimeZone;
 use PDOException;
 use Throwable;
 
+use function in_array;
+use function str_starts_with;
+
 /** @internal Owns transaction phases without borrowing the read driver or exposing native PDO. */
 final class Connection
 {

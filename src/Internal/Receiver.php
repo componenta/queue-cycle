@@ -14,6 +14,8 @@ use Componenta\Queue\Exception\IndeterminateOperationException;
 use Componenta\Queue\Exception\ReceiverClosedException;
 use Componenta\Queue\ReceiverInterface;
 
+use function max;
+
 /** @internal */
 final class Receiver implements ReceiverInterface
 {

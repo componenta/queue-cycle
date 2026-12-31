@@ -26,6 +26,11 @@ use Componenta\Queue\LeaseSnapshot;
 use Componenta\Queue\RawMessage;
 use Cycle\Database\Injection\Parameter;
 
+use function in_array;
+use function preg_match;
+use function str_contains;
+use function strtr;
+
 /** @internal Persistence transitions share one owner, one write connection and one lock order. */
 final readonly class Store
 {

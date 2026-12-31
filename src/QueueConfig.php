@@ -6,6 +6,8 @@ namespace Componenta\Queue\Cycle;
 
 use Componenta\Queue\Exception\UnsupportedFeatureException;
 
+use function preg_match;
+
 final readonly class QueueConfig
 {
     public const int MAX_DURATION_MILLISECONDS = 9_007_199_254_740;

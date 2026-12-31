@@ -41,6 +41,22 @@ abstract class NativeSqlQueueContract extends TestCase
         return new QueueHarness($queue->publisher(), $queue->receiver(...), $queue->failures(), $codec);
     }
 
+    public function testRequiresForeignKeysAndLeavesTheConnectionUsableAfterCorrection(): void
+    {
+        $queue = $this->newQueue($this->config('jobs'), $this->wire());
+        $setting = $queue instanceof SqliteQueue ? 'PRAGMA foreign_keys' : 'SET SESSION foreign_key_checks';
+        $this->database->execute($setting . ' = 0');
+        try {
+            $queue->receiver()->receive();
+            self::fail('A queue requires foreign key enforcement.');
+        } catch (\Componenta\Queue\Exception\UnsupportedFeatureException $error) {
+            self::assertStringContainsString('foreign keys', $error->getMessage());
+        } finally {
+            $this->database->execute($setting . ' = 1');
+        }
+        self::assertNull($queue->receiver()->receive());
+    }
+
     public function testZeroWaitPollsWithoutReadingTheClockOrSleeping(): void
     {
         $queue = $this->newQueue($this->config('nonblocking'), $this->wire());
@@ -53,7 +69,7 @@ abstract class NativeSqlQueueContract extends TestCase
         self::assertNull($receiver->receive(0));
         $message = new Message('available', new MessageType('test.poll', 1), 'ready');
         $queue->publisher()->publish($message);
-        $delivery = $receiver->receive(0);
+        $delivery = $receiver->receive();
         self::assertNotNull($delivery);
         self::assertEquals($message, $this->wire()->decode($delivery->raw()));
         $delivery->acknowledge();
@@ -103,6 +119,12 @@ abstract class NativeSqlQueueContract extends TestCase
             self::fail('A previous reservation must not settle reclaimed work.');
         } catch (DeliveryLostException) {
             $current->acknowledge();
+        }
+        try {
+            $stale->retry(0);
+            self::fail('An expired delivery must remain lost after the new owner settles.');
+        } catch (DeliveryLostException $error) {
+            self::assertStringContainsString('lost ownership', $error->getMessage());
         }
         self::assertNull($second->receive());
         $first->close();

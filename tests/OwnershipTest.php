@@ -25,22 +25,33 @@ it('does not duplicate active resource capabilities by cloning', function (strin
     expect(fn () => $delivery->lease()->renew(1_000))->toThrow(DeliveryStateException::class);
 })->with(['receiver', 'delivery']);
 
-it('reserves the next unlocked row using another physical connection', function (): void {
+it('reserves the next unlocked row using another physical connection', function (bool $expired): void {
     $queue = $this->fixture->queue();
     $queue->publisher()->publish($this->fixture->message('first'));
+    if ($expired) {
+        $queue->receiver()->receive()->close();
+        $this->fixture->expire('first');
+    }
     $queue->publisher()->publish($this->fixture->message('second'));
     $writer = $this->fixture->database->getDriver(DatabaseInterface::WRITE);
     $writer->beginTransaction();
-    $this->fixture->row('SELECT row_id FROM ' . $this->fixture->table() . " WHERE logical_id = 'first' FOR UPDATE");
-    $other = $this->fixture->queue(database: $this->fixture->newDatabase())->receiver();
-    $second = $other->receive();
-    expect($this->fixture->codec->decode($second->raw())->id)->toBe('second');
-    $writer->rollbackTransaction();
+    try {
+        $this->fixture->row('SELECT row_id FROM ' . $this->fixture->table() . " WHERE logical_id = 'first' FOR UPDATE");
+        $other = $this->fixture->queue(database: $this->fixture->newDatabase())->receiver();
+        $second = $other->receive();
+        expect($second)->not->toBeNull()
+            ->and($this->fixture->codec->decode($second->raw())->id)->toBe('second');
+    } finally {
+        $writer->rollbackTransaction();
+    }
+
     $first = $queue->receiver()->receive();
-    expect($this->fixture->codec->decode($first->raw())->id)->toBe('first');
+    expect($first)->not->toBeNull()
+        ->and($this->fixture->codec->decode($first->raw())->id)->toBe('first')
+        ->and($first->metadata()->deliveryCount)->toBe($expired ? 2 : 1);
     $second->acknowledge();
     $first->acknowledge();
-});
+})->with(['ready' => false, 'expired reservation' => true]);
 
 it('recovers a committed reservation after its process exits before handling', function (): void {
     $queue = $this->fixture->queue();
@@ -140,4 +151,20 @@ it('closes a direct receiver if snapshot construction fails after its claim comm
     expect($recovered->metadata()->deliveryCount)->toBe(2)
         ->and($this->fixture->codec->decode($recovered->raw())->body)->toBe($message->body);
     $recovered->acknowledge();
+});
+
+it('uses the remaining maintenance budget to reserve ready work in the same poll', function (): void {
+    $queue = $this->fixture->queue(['maxDeliveries' => 1, 'maintenanceLimit' => 2]);
+    $queue->publisher()->publish($this->fixture->message('exhausted'));
+    $queue->receiver()->receive()->close();
+    $this->fixture->expire('exhausted');
+    $queue->publisher()->publish($this->fixture->message('ready'));
+
+    $delivery = $queue->receiver()->receive(0);
+    expect($delivery)->not->toBeNull()
+        ->and($this->fixture->codec->decode($delivery->raw())->id)->toBe('ready');
+    $failure = $queue->failures()->page(new FailureQuery(1))->items[0];
+    expect($failure->messageId)->toBe('exhausted')
+        ->and($failure->reason)->toBe(FailureReason::DeliveryLimit);
+    $delivery->acknowledge();
 });

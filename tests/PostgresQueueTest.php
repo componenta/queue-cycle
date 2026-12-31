@@ -55,6 +55,14 @@ it('redrives a failed message once and preserves the resolved history', function
 
     $queue->failures()->redrive($failureId);
     $queue->failures()->redrive($failureId);
+    $history = $this->fixture->row(
+        'SELECT generation, redrive_generation FROM ' . $this->fixture->table('queue_failures') . ' WHERE failure_id = :id',
+        ['id' => $failureId],
+    );
+    expect($history)->toBe(['generation' => 1, 'redrive_generation' => 2])
+        ->and($this->fixture->row('SELECT generation, redrive_count FROM ' . $this->fixture->table()))
+        ->toBe(['generation' => 2, 'redrive_count' => 1]);
+
     $next = $receiver->receive();
     expect($next->metadata()->deliveryCount)->toBe(1)
         ->and($next->metadata()->retryCount)->toBe(0)

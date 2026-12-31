@@ -6,6 +6,8 @@ namespace Componenta\Queue\Cycle\Internal;
 
 use Componenta\Queue\Exception\UnsupportedFeatureException;
 
+use function str_replace;
+
 /** @internal */
 enum Dialect: string
 {

@@ -132,3 +132,52 @@ it('does not count a suppressed cleanup deletion as successful', function (): vo
     restoreQueueWrite($this->fixture, $table);
     expect($queue->cleanup(1)->messagesDeleted)->toBe(1);
 });
+
+it('bounds retries for a suppressed insert without confirming the publication', function (): void {
+    $queue = $this->fixture->queue();
+    $message = $this->fixture->message();
+    $table = $this->fixture->table();
+    suppressQueueWrite($this->fixture, $table, 'INSERT');
+    try {
+        expectUnappliedWrite(fn () => $queue->publisher()->publish($message));
+        expect($queue->receiver()->receive())->toBeNull();
+    } finally {
+        restoreQueueWrite($this->fixture, $table);
+    }
+
+    $queue->publisher()->publish($message);
+    $delivery = $queue->receiver()->receive();
+    expect($delivery)->not->toBeNull()
+        ->and($this->fixture->codec->decode($delivery->raw()))->toEqual($message);
+    $delivery->acknowledge();
+});
+
+it('delivers one copy when transient publication conflicts clear during a retry', function (): void {
+    $table = $this->fixture->table();
+    // Model two successive conflicts whose competing rows disappear before the lookup.
+    $this->fixture->execute('CREATE TEMP SEQUENCE publication_attempt');
+    $this->fixture->execute(<<<'SQL'
+        CREATE FUNCTION pg_temp.transient_conflict() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF nextval('pg_temp.publication_attempt') <= 2 THEN
+                RETURN NULL;
+            END IF;
+            RETURN NEW;
+        END;
+        $$
+        SQL);
+    $this->fixture->execute("CREATE TRIGGER transient_conflict BEFORE INSERT ON $table
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.transient_conflict()");
+
+    $queue = $this->fixture->queue();
+    $message = $this->fixture->message();
+    $queue->publisher()->publish($message);
+    $queue->publisher()->publish($message);
+    $receiver = $queue->receiver();
+    $delivery = $receiver->receive();
+    expect($delivery)->not->toBeNull()
+        ->and($this->fixture->codec->decode($delivery->raw()))->toEqual($message)
+        ->and($delivery->metadata()->deliveryCount)->toBe(1);
+    $delivery->acknowledge();
+    expect($receiver->receive())->toBeNull();
+});

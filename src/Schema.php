@@ -8,6 +8,10 @@ use Componenta\Queue\Cycle\Internal\Connection;
 use Componenta\Queue\Cycle\Internal\Dialect;
 use Cycle\Database\DatabaseInterface;
 
+use function dirname;
+use function strtr;
+use function trim;
+
 final class Schema
 {
     public static function install(DatabaseInterface $database): void

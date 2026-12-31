@@ -8,6 +8,8 @@ use DateTimeImmutable;
 use DateTimeZone;
 use UnexpectedValueException;
 
+use function preg_match;
+
 /** @internal Validates driver results before typed queue values are constructed. */
 final readonly class Row
 {

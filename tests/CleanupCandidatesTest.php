@@ -50,3 +50,46 @@ it('keeps due history and active work in a neighbouring queue outside cleanup', 
     expect($otherResult->messagesDeleted)->toBe(1)
         ->and($otherResult->failuresDeleted)->toBe(1);
 });
+
+it('keeps detached history until retention expires and charges each cleanup operation once', function (): void {
+    $queue = $this->fixture->queue(['dedupRetentionMilliseconds' => 0, 'failureRetentionMilliseconds' => 60_000]);
+    $queue->publisher()->publish($this->fixture->message());
+    $queue->receiver()->receive()->fail(new FailureDetails(FailureReason::Handler));
+    $id = $queue->failures()->page(new FailureQuery(1))->items[0]->failureId;
+    $queue->failures()->discard($id);
+
+    expect(fn () => $queue->cleanup(0))->toThrow(InvalidArgumentException::class);
+    $first = $queue->cleanup(2);
+    expect($first->historiesDetached)->toBe(1)
+        ->and($first->messagesDeleted)->toBe(1)
+        ->and($first->failuresDeleted)->toBe(0)
+        ->and($queue->failures()->find($id)?->summary->status)->toBe(FailureStatus::Discarded);
+
+    $this->fixture->execute('UPDATE ' . $this->fixture->table('queue_failures')
+        . ' SET retained_until = clock_timestamp() WHERE failure_id = :id', ['id' => $id]);
+    $last = $queue->cleanup(1);
+    expect($last->failuresDeleted)->toBe(1)
+        ->and($queue->failures()->find($id))->toBeNull()
+        ->and($queue->cleanup(1)->failuresDeleted)->toBe(0);
+});
+
+it('stops at the cleanup budget when multiple terminal records each have history', function (): void {
+    $queue = $this->fixture->queue(['dedupRetentionMilliseconds' => 0, 'failureRetentionMilliseconds' => 0]);
+    $failures = $queue->failures();
+    foreach (['first', 'second'] as $id) {
+        $queue->publisher()->publish($this->fixture->message($id));
+        $queue->receiver()->receive()->fail(new FailureDetails(FailureReason::Handler));
+        $failure = $failures->page(new FailureQuery(1, status: FailureStatus::Pending))->items[0];
+        $failures->discard($failure->failureId);
+    }
+
+    $first = $queue->cleanup(2);
+    expect($first->failuresDeleted)->toBe(1)
+        ->and($first->messagesDeleted)->toBe(1)
+        ->and($failures->page(new FailureQuery(2))->items)->toHaveCount(1);
+
+    $next = $queue->cleanup(2);
+    expect($next->failuresDeleted)->toBe(1)
+        ->and($next->messagesDeleted)->toBe(1)
+        ->and($failures->page(new FailureQuery(2))->items)->toBe([]);
+});
